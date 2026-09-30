@@ -1,0 +1,267 @@
+//! 端到端测试：真的调用编译产物生成 `Setup.ps1`，并与 `tests/golden` 下的参照逐字节比对。
+//!
+//! 生成参照需要 `7za.exe`；缺失时相关用例跳过 (打印一行提示)，其余用例照常运行。
+//! 参照有预期变更时用 `UPDATE_GOLDEN=1 cargo test` 重写。
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// 编译产物的绝对路径，由 Cargo 注入。
+fn exe() -> &'static str {
+    env!("CARGO_BIN_EXE_Gen-InstallScript3")
+}
+
+fn manifest_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn has_7za() -> bool {
+    Command::new("7za.exe")
+        .arg("i")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|value| value.as_nanos())
+            .unwrap_or(0);
+        let path =
+            std::env::temp_dir().join(format!("gis3-test-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("创建临时目录失败");
+        TempDir { path }
+    }
+
+    fn join(&self, name: &str) -> PathBuf {
+        self.path.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// 造一个固定内容的压缩包：顶层只有一个文件夹 `TestApp`。
+fn build_archive(dir: &Path) -> PathBuf {
+    let source = dir.join("src");
+    std::fs::create_dir_all(source.join("TestApp").join("sub")).unwrap();
+    std::fs::write(source.join("TestApp").join("a.exe"), b"x").unwrap();
+    std::fs::write(source.join("TestApp").join("sub").join("b.txt"), b"y").unwrap();
+    let archive = dir.join("TestApp.7z");
+    let status = Command::new("7za.exe")
+        .args(["a", "-t7z"])
+        .arg(&archive)
+        .arg("TestApp")
+        .current_dir(&source)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("调用 7za.exe 失败");
+    assert!(status.success(), "7za.exe 打包失败");
+    archive
+}
+
+fn run(args: &[&str], cwd: &Path) -> std::process::Output {
+    Command::new(exe()).args(args).current_dir(cwd).output().expect("无法启动生成程序")
+}
+
+fn check_golden(name: &str, actual: &[u8]) {
+    let path = manifest_dir().join("tests").join("golden").join(name);
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, actual).unwrap();
+        eprintln!("已更新参照 {}", path.display());
+        return;
+    }
+    let expected = std::fs::read(&path)
+        .unwrap_or_else(|_| panic!("缺少参照 {}，可运行 UPDATE_GOLDEN=1 cargo test 生成", path.display()));
+    if expected != actual {
+        let expected = String::from_utf8_lossy(&expected);
+        let actual_text = String::from_utf8_lossy(actual);
+        let diff: Vec<String> = expected
+            .lines()
+            .zip(actual_text.lines())
+            .enumerate()
+            .filter(|(_, (left, right))| left != right)
+            .map(|(index, (left, right))| {
+                format!("第 {} 行\n  参照：{left}\n  实际：{right}", index + 1)
+            })
+            .collect();
+        panic!(
+            "{name} 与生成结果不一致：\n{}\n(参照 {} 行，实际 {} 行)",
+            diff.join("\n"),
+            expected.lines().count(),
+            actual_text.lines().count()
+        );
+    }
+}
+
+#[test]
+fn version_is_printed() {
+    let output = run(&["--version"], &manifest_dir());
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("压缩包简易安装脚本生成工具 v3"), "{text}");
+}
+
+#[test]
+fn no_arguments_prints_help_and_exits_zero() {
+    let output = run(&[], &manifest_dir());
+    assert_eq!(output.status.code(), Some(0));
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("用法："), "{text}");
+    assert!(text.contains("programs-notop"), "{text}");
+}
+
+#[test]
+fn unknown_command_exits_two() {
+    let output = run(&["nope"], &manifest_dir());
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("没有 nope 这个子命令"), "{text}");
+}
+
+#[test]
+fn forbidden_character_exits_one() {
+    let output = run(&["programs", "-zf", ".\\*.7z", "-uzp", "#", "-pf", "X"], &manifest_dir());
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("请用 # 代替 *"), "{text}");
+}
+
+#[test]
+fn cmd_special_characters_are_now_accepted() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("special");
+    build_archive(&dir.path);
+    let output = run(
+        &[
+            "programs",
+            "-zf",
+            ".\\TestApp.7z",
+            "-uzp",
+            "#",
+            "-pf",
+            "MAME Plus! (x) & y $ 'z",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let script = std::fs::read_to_string(dir.join("Setup.ps1")).unwrap();
+    // 值原样保留，只有单引号被转义
+    assert!(script.contains("$ShortcutName"), "生成脚本结构异常");
+    assert!(
+        script.contains(r"$RenamedDir = 'MAME Plus! (x) & y $ ''z'"),
+        "特殊字符没有被正确转义"
+    );
+    assert!(!script.contains('（'), "生成脚本里不允许出现全角圆括号");
+}
+
+#[test]
+fn golden_programs_preset() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("golden-programs");
+    build_archive(&dir.path);
+    let output = run(
+        &[
+            "programs",
+            "-zf",
+            ".\\TestApp.7z",
+            "-uzp",
+            "#",
+            "-pf",
+            "Test App",
+            "-psd",
+            "Test App",
+            "-st",
+            "Test App/a.exe",
+            "-sn",
+            "Test",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    check_golden("programs.ps1", &std::fs::read(dir.join("Setup.ps1")).unwrap());
+}
+
+#[test]
+fn golden_raw_config_with_special_characters() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("golden-raw");
+    build_archive(&dir.path);
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\TestApp.7z",
+            "-uzp",
+            "#",
+            "-ipd",
+            ":TEMP:\\gis3-raw-test",
+            "-rd",
+            "MAME Plus! (x) & y",
+            "-st",
+            "MAME Plus! (x) & y/a.exe",
+            "-sn",
+            "MAME Plus!",
+            "-sc",
+            "1",
+            "-O",
+            ".\\Setup.raw.ps1",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    check_golden("raw-config.ps1", &std::fs::read(dir.join("Setup.raw.ps1")).unwrap());
+}
+
+#[test]
+fn generated_script_is_valid_powershell() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("syntax");
+    build_archive(&dir.path);
+    let output =
+        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "#", "-pf", "Test App"], &dir.path);
+    assert_eq!(output.status.code(), Some(0));
+
+    let script = dir.join("Setup.ps1");
+    let command = format!(
+        "$errors = $null; $null = [System.Management.Automation.Language.Parser]::ParseFile('{}', [ref]$null, [ref]$errors); \
+         if ($errors.Count -gt 0) {{ $errors | ForEach-Object {{ $_.Message }}; exit 1 }}; exit 0",
+        script.display()
+    );
+    let result = Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-Command", &command])
+        .output();
+    let Ok(result) = result else {
+        eprintln!("跳过：无法启动 powershell.exe");
+        return;
+    };
+    assert!(
+        result.status.success(),
+        "生成的脚本语法有误：\n{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}
