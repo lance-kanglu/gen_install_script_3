@@ -173,10 +173,60 @@ fn launcher_is_written_alongside_the_script() {
     let bytes = std::fs::read(dir.join("Setup.cmd")).expect("未生成 Setup.cmd 启动层");
     assert_eq!(
         bytes,
-        b"@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -Command \"& '%~dpn0.ps1'\"\r\n",
+        b"@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -File \"%~dpn0.ps1\"\r\n",
         "启动层内容与约定不一致"
     );
     assert_ne!(&bytes[..3], b"\xEF\xBB\xBF", "启动层绝不能带 BOM");
+}
+
+/// 路径里的半角单引号不能让启动层失效：`-File` 的参数只经过 Windows 命令行解析，
+/// 不交给 PowerShell 的脚本解析器，所以 `'` 无需转义。
+#[test]
+fn launcher_survives_single_quotes_in_the_path() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("quote-it's here");
+    build_archive(&dir.path);
+    let install_dir = std::env::temp_dir().join(format!("gis3-quote-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
+
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\TestApp.7z",
+            "-uzp",
+            "#",
+            "-ipd",
+            &ipd,
+            "-rd",
+            "Test App",
+            "-sc",
+            "1",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(dir.join("Setup.cmd").is_file());
+
+    // 从别的工作目录用 cmd 拉起启动层，模拟双击
+    let answer = dir.join("answer.txt");
+    std::fs::write(&answer, "y\r\n").unwrap();
+    let result = Command::new("cmd.exe")
+        .arg("/c")
+        .arg(dir.join("Setup.cmd"))
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
+        .output()
+        .expect("无法启动 cmd.exe");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(0), "启动层失败：\n{stdout}");
+    assert!(stdout.contains("全部完成！"), "脚本没有跑到结束：\n{stdout}");
+    assert!(install_dir.join("Test App").join("a.exe").is_file(), "带单引号的路径下没有解压出文件");
+    let _ = std::fs::remove_dir_all(&install_dir);
 }
 
 #[test]

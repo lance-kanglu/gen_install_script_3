@@ -42,8 +42,13 @@ pub struct ScriptParams<'a> {
 /// 双击 `.ps1` 时若系统执行策略为 `Restricted` 会被拦下，而 `.cmd` 不受执行策略约束。
 /// 这里用 `%~dpn0.ps1` 定位同名的 PowerShell 脚本 (所以启动层必须与 `.ps1` 同名)，
 /// 并显式带上 `-ExecutionPolicy Bypass`。
+///
+/// 用 `-File "路径"` 而不是 `-Command "& '路径'"`：`-File` 的参数只经过 Windows 命令行
+/// 解析，不交给 PowerShell 的脚本解析器，所以路径里出现半角单引号、方括号等都无需转义；
+/// 旧写法一旦路径含 `'` 就会被解析成残缺的字符串。路径整体用双引号包住，cmd 也不会把
+/// 里面的 `&`、`|`、`<`、`>`、`(`、`)`、`^` 当成语法 (本脚本没开延迟展开，`!` 同样安全)。
 pub const LAUNCHER: &str =
-    "@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -Command \"& '%~dpn0.ps1'\"\r\n";
+    "@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -File \"%~dpn0.ps1\"\r\n";
 
 const TEMPLATE: &str = r##"# 本脚本由 @@GENERATOR@@ 生成！
 # 完整生成命令 (可直接再次运行)：
@@ -453,7 +458,7 @@ mod tests {
     fn launcher_is_ascii_crlf_and_without_bom() {
         assert_eq!(
             LAUNCHER,
-            "@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -Command \"& '%~dpn0.ps1'\"\r\n"
+            "@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -File \"%~dpn0.ps1\"\r\n"
         );
         assert!(LAUNCHER.is_ascii());
         assert!(!LAUNCHER.starts_with('\u{feff}'));

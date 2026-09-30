@@ -115,7 +115,7 @@ Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "#.exe" -ipd ":LocalAppData:
 
 ```bat
 @ECHO OFF
-POWERSHELL -ExecutionPolicy Bypass -NoProfile -Command "& '%~dpn0.ps1'"
+POWERSHELL -ExecutionPolicy Bypass -NoProfile -File "%~dpn0.ps1"
 ```
 
 它的存在只为一件事：**让安装包能双击运行**。PowerShell 的执行策略 (`Restricted` 等) 会拦住直接双击 `.ps1`，而 `.cmd` 不受执行策略约束；启动层用 `%~dpn0.ps1` 定位同名的脚本本体，并显式带上 `-ExecutionPolicy Bypass`，因此**双击 `Setup.cmd` 即可**，不必先改系统执行策略。
@@ -124,6 +124,17 @@ POWERSHELL -ExecutionPolicy Bypass -NoProfile -Command "& '%~dpn0.ps1'"
 :: %~dpn0 是启动层自身的「盘符 + 路径 + 主文件名」，所以两个文件必须同名
 Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
 ```
+
+启动层用 `-File "路径"` 而不是 `-Command "& '路径'"`，**路径里出现半角单引号也照跑不误**：
+
+| 路径形态 | `-Command "& '%~dpn0.ps1'"` | `-File "%~dpn0.ps1"` |
+| --- | --- | --- |
+| `C:\Tools\Setup.ps1` | 正常 | 正常 |
+| `C:\it's here\Setup.ps1` | `ParserError: The string is missing the terminator: '` 退出 `1` | 正常 |
+| `C:\a[b]\Setup.ps1` | 正常 | 正常 |
+| `C:\A & B (x)\Setup.ps1` | 正常 | 正常 |
+
+原因是两者的解析路径不同：`-Command` 会把那段字符串**再交给 PowerShell 的脚本解析器**，`'` 于是变成未闭合的字符串定界符；`-File` 的参数只经过 Windows 命令行解析，PowerShell 拿到的是现成的路径，不做二次解析。路径整体用双引号包住，cmd 也不会把里面的 `&`、`|`、`<`、`>`、`(`、`)`、`^` 当成语法 (本脚本没开延迟展开，`!` 同样安全)。
 
 > **注意：** 启动层靠 `%~dpn0.ps1` 定位脚本，所以 `--output_file` 必须以 `.ps1` 结尾；给出别的扩展名会在生成阶段直接报错退出 `1`，不会只写出半套产物。
 
@@ -141,6 +152,7 @@ Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
 | --- | --- | --- |
 | 安装逻辑所在 | 全部在 `.cmd` 里 | 全部在 `.ps1` 里，`.cmd` 只是启动层 |
 | 双击运行 | 直接运行 | 双击 `Setup.cmd`，由它带 `-ExecutionPolicy Bypass` 拉起 `.ps1` |
+| 安装包路径含 `'` | 不适用 | 启动层用 `-File "路径"`，`'` 无需转义 |
 | 参数值里禁止的字符 | `!` `"` `&` `\|` `^` `<` `>` `(` `)` | 只剩 `%` `*` `?` `"` 与回车换行 |
 | 压缩包顶层文件夹名 | 同样受禁字符表约束，含 `!` 的包无法生成 | 不再校验，单引号字面量里一切原样 |
 | 转义方式 | 拒绝字符 | PowerShell 单引号字面量，`'` 转义成 `''` |
@@ -156,7 +168,7 @@ Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
 - **双击 `Setup.ps1` 提示「running scripts is disabled on this system」**：PowerShell 执行策略拦下了 `.ps1`。**双击同目录的 `Setup.cmd`** 即可，它已带 `-ExecutionPolicy Bypass`；也可以自己敲 `powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1`。
 - **为什么不再拦截 `!` `&` `(` `)`**：生成的脚本是 `.ps1`，参数值一律以单引号字符串字面量内嵌，这批字符在单引号里都是普通字符。CMD 时代必须拒绝它们，是因为 `SETLOCAL ENABLEDELAYEDEXPANSION` 会吞掉 `!`、未加引号的 `ECHO` / `CALL` 会把 `&` `|` `<` `>` `(` `)` 重新解释成命令分隔与重定向。
 - **哪些字符仍然不能用**：`%` 请写成 `:`、`*` 请写成 `#`、`?` 不支持、`"` 与回车换行一律拒绝。`?` 与 `"` 在 Windows 文件名里本就不合法，回车换行会打断脚本的行结构。
-- **输出路径里含半角单引号 ` ' `**：启动层里写死了 `& '%~dpn0.ps1'`，路径含 `'` 时这一行会被 PowerShell 解析错，`.ps1` 本体仍可手动运行。把安装包放在不含 `'` 的目录即可，例如桌面或 `%LocalAppData%`。
+- **安装包放在含半角单引号 ` ' ` 的目录里**：没问题。启动层用 `-File "%~dpn0.ps1"` 定位脚本，路径不经过 PowerShell 的脚本解析器，`'`、`[`、`&`、`(`、`)` 都能正常处理 (见「启动层 Setup.cmd」一节)。
 - **压缩包必须与 `Setup.ps1` 同目录**，`7za.exe` 必须在 `Path` 中；打包分发时两个脚本与压缩包一起移动。
 - **`7za.exe` 找不到**：生成时报 `未找到 7za.exe 这个外部程序. . .` 退出 `2`，安装时报 `没有找到 7za.exe 这个外部程序！` 中止。请把 `7za.exe` 放进 `Path`。
 - **加 `Path` 之后当前终端没生效**：脚本已向系统广播 `WM_SETTINGCHANGE`，但已经打开的终端仍需重启才能拿到新 `Path`。
@@ -167,8 +179,9 @@ Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
 
 **新增启动层 `Setup.cmd`**：
 
-- 生成 `Setup.ps1` 的同时在同目录生成同名的 `Setup.cmd`，内容固定为 `@ECHO OFF` 加一句 `POWERSHELL -ExecutionPolicy Bypass -NoProfile -Command "& '%~dpn0.ps1'"`；
+- 生成 `Setup.ps1` 的同时在同目录生成同名的 `Setup.cmd`，内容固定为 `@ECHO OFF` 加一句 `POWERSHELL -ExecutionPolicy Bypass -NoProfile -File "%~dpn0.ps1"`；
 - 双击即可安装，不再需要先改系统执行策略 (实测 `Restricted` 下直接跑 `.ps1` 被拦下，跑 `Setup.cmd` 正常完成安装)；
+- 用 `-File "路径"` 而非 `-Command "& '路径'"`：后者会把路径再交给 PowerShell 的脚本解析器，安装包放在含半角单引号 ` ' ` 的目录里就会报 `The string is missing the terminator: '`；`-File` 的参数只经过 Windows 命令行解析，这类目录现已无需改名；
 - `-O` 改名时启动层跟着改，例如 `-O ".\Setup.raw.ps1"` 同时得到 `Setup.raw.ps1` 与 `Setup.raw.cmd`；输出名不以 `.ps1` 结尾时在生成阶段直接报错，避免只写出半套产物。
 
 **去掉 `#Requires` 版本守卫**：
