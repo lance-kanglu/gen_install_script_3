@@ -1,10 +1,10 @@
-# 压缩包简易安装脚本生成工具 (Rust 版)
+# 压缩包简易安装脚本生成工具
 
-用 Rust 复刻 Gen-InstallScript2 的主要逻辑：给定一个压缩包与若干安装参数，生成一个自包含的 `Setup.ps1` 简易安装器。安装器自带防呆检查与 Y/n 确认，可完成**解压 → 重命名顶层文件夹 → 加入用户 `Path` → 创建桌面快捷方式 → 执行后处理脚本**的完整流程。
+用 Rust 复刻 Gen-InstallScript2 的主要逻辑：给定一个压缩包与若干安装参数，生成一对 `Setup.cmd` + `Setup.ps1` 简易安装器。安装器自带防呆检查与 Y/n 确认，可完成**解压 → 重命名顶层文件夹 → 加入用户 `Path` → 创建桌面快捷方式 → 执行后处理脚本**的完整流程。
 
-与前任生成 `Setup.cmd` 不同，此版本把安装脚本整体改写成 PowerShell：`!`、`&`、`|`、`^`、`<`、`>`、`(`、`)`、`$`、`` ` ``、`'` 这些文件名里的合法字符不再需要回避，创建快捷方式也不再依赖 VBS。
+`Setup.ps1` 是安装脚本本体，`Setup.cmd` 是不含逻辑的启动层，只为双击而生 (见下文「启动层 Setup.cmd」)。与前任生成的 `Setup.cmd` 不同，此版本把安装逻辑整体改写成 PowerShell：`!`、`&`、`|`、`^`、`<`、`>`、`(`、`)`、`$`、`` ` ``、`'` 这些文件名里的合法字符不再需要回避，创建快捷方式也不再依赖 VBS。
 
-> 当前版本：**v3** (版本号以 `Cargo.toml` 为准)
+> 当前版本：**v3.1** (版本号以 `Cargo.toml` 为准)
 
 ## 部署流程
 
@@ -13,7 +13,7 @@
 | 程序 | 版本 | 说明 |
 | --- | :-: | --- |
 | `7za.exe` | 26.00 | 生成时分析压缩包形态；生成的 `Setup.ps1` 安装时同样需要它在 `Path` 中 |
-| Windows PowerShell | 5.1 | 运行生成的 `Setup.ps1` (Windows 10 及以上自带) |
+| Windows PowerShell | 5.1 | 运行生成的 `Setup.ps1`；Windows 10 及以上自带，无需另行安装 |
 | Rust | ≥1.85 | 编译本工具 (可选，直接用现成 exe 则不需要) |
 
 ### 具体步骤
@@ -33,7 +33,7 @@ cargo test
 部署验证：在新打开的命令提示符中输入 `Gen-InstallScript3 --version`，返回如下即部署成功：
 
 ```
-压缩包简易安装脚本生成工具 v3
+压缩包简易安装脚本生成工具 v3.1
 ```
 
 仓库自带 `utils\` 三脚本：`build.cmd` 编译并把 exe 复制到 `dist\`，`drop.cmd` 用本工具给自己生成安装包并放到桌面，`install.cmd` 一键串联并启动安装。
@@ -41,6 +41,13 @@ cargo test
 ## 使用说明
 
 工具提供 5 个子命令：`raw-config` 直接指定各个参数，`props`、`programs`、`programs-notop`、`games` 调用内置预设；无参数运行打印帮助。运行 `Gen-InstallScript3 --help` 或 `Gen-InstallScript3 <子命令> --help` 查看完整帮助。
+
+每次生成都会在输出目录产出**两个同名文件**：
+
+- `Setup.ps1`：安装脚本本体，带 BOM 的 UTF-8 + CRLF；
+- `Setup.cmd`：启动层，纯 ASCII + CRLF，内容固定两行。
+
+用 `-O` 改名时两者一起改，例如 `-O ".\Setup.raw.ps1"` 会同时得到 `Setup.raw.ps1` 与 `Setup.raw.cmd`。
 
 ### 子命令
 
@@ -68,7 +75,7 @@ cargo test
 | `-sn, --shortcut_name` | 可选 | 桌面快捷方式的名称；留空则和目标文件名称一致 |
 | `-ps, --post_script` | 可选 | 后处理脚本路径；可为 `.cmd` 或 `.ps1`；相对路径 (相对于压缩包所在目录)；留空则表示没有后续脚本；存在性由安装时判断 |
 | `-sc, --skip_check` | 可选 | 当值为 `1` 时跳过目录检查，留空则不跳过；执行检查时，若目录已存在，会在询问用户后将其删除 (仅 raw-config) |
-| `-O, --output_file` | 可选 | 输出文件保存路径；留空则在当前工作路径下生成 `Setup.ps1` (仅 raw-config) |
+| `-O, --output_file` | 可选 | 输出文件保存路径；必须以 `.ps1` 结尾；留空则在当前工作路径下生成 `Setup.ps1`；同时会在同目录生成同名的 `.cmd` 启动层 (仅 raw-config) |
 | `-v, --version` | 可选 | 打印版本信息 |
 
 ### 示例
@@ -102,10 +109,38 @@ Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "#.exe" -ipd ":LocalAppData:
 
 生成的脚本**不接受任何运行时参数**，所有配置在生成时确定，头部以 `#` 注释记录完整生成命令，日后改参数可直接复制重跑。
 
+### 启动层 Setup.cmd
+
+`Setup.cmd` 不含任何安装逻辑，内容固定为两行：
+
+```bat
+@ECHO OFF
+POWERSHELL -ExecutionPolicy Bypass -NoProfile -Command "& '%~dpn0.ps1'"
+```
+
+它的存在只为一件事：**让安装包能双击运行**。PowerShell 的执行策略 (`Restricted` 等) 会拦住直接双击 `.ps1`，而 `.cmd` 不受执行策略约束；启动层用 `%~dpn0.ps1` 定位同名的脚本本体，并显式带上 `-ExecutionPolicy Bypass`，因此**双击 `Setup.cmd` 即可**，不必先改系统执行策略。
+
+```bat
+:: %~dpn0 是启动层自身的「盘符 + 路径 + 主文件名」，所以两个文件必须同名
+Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
+```
+
+> **注意：** 启动层靠 `%~dpn0.ps1` 定位脚本，所以 `--output_file` 必须以 `.ps1` 结尾；给出别的扩展名会在生成阶段直接报错退出 `1`，不会只写出半套产物。
+
+### 没写 `#Requires`，但要求 PowerShell 5.1
+
+生成的 `Setup.ps1` 第一行就是头部注释，**不写 `#Requires -Version 5.1` 守卫**。脚本刻意只使用 Windows PowerShell 5.1 就具备的能力，因此：
+
+- Windows 10 及以上自带的 5.1 可以直接跑，无需再装 PowerShell 7；
+- 自带的 5.1 上不再有一句多余的版本声明，少一处可能在受限环境里报错的地方；
+- 真拿到更老的宿主 (如 Windows 7 默认的 2.0) 时不会有友好的版本提示，而是在 `[System.Text.UTF8Encoding]::new()` 处直接报错 —— 这类系统已停止支持，不再专门兼容。
+
 ### 与 Setup.cmd 版本的差异
 
-| 项目 | `Setup.cmd` (Gen-InstallScript2) | `Setup.ps1` (本项目) |
+| 项目 | `Setup.cmd` (Gen-InstallScript2) | `Setup.ps1` + `Setup.cmd` (本项目) |
 | --- | --- | --- |
+| 安装逻辑所在 | 全部在 `.cmd` 里 | 全部在 `.ps1` 里，`.cmd` 只是启动层 |
+| 双击运行 | 直接运行 | 双击 `Setup.cmd`，由它带 `-ExecutionPolicy Bypass` 拉起 `.ps1` |
 | 参数值里禁止的字符 | `!` `"` `&` `\|` `^` `<` `>` `(` `)` | 只剩 `%` `*` `?` `"` 与回车换行 |
 | 压缩包顶层文件夹名 | 同样受禁字符表约束，含 `!` 的包无法生成 | 不再校验，单引号字面量里一切原样 |
 | 转义方式 | 拒绝字符 | PowerShell 单引号字面量，`'` 转义成 `''` |
@@ -113,19 +148,33 @@ Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "#.exe" -ipd ":LocalAppData:
 | 写入用户 `Path` | 生成临时 `.ps1` 再 `powershell -File` | 脚本内联完成 |
 | 桌面路径 | `%UserProfile%\Desktop` | `[Environment]::GetFolderPath('Desktop')`，兼容重定向 |
 | 解压失败 | 不检查返回值，继续建快捷方式 | 检查 `7za.exe` 退出码，非 `0` 即中止 |
-| 文件编码 | UTF-8 + `CHCP 65001` + 每行补行尾空格 | UTF-8 **带 BOM** + CRLF，无需行尾空格 |
+| 文件编码 | UTF-8 + `CHCP 65001` + 每行补行尾空格 | 本体 UTF-8 **带 BOM**；启动层纯 ASCII **无 BOM**，都是 CRLF |
 | 输入重定向 | 无法无人值守 | 输入被重定向时跳过「按任意键」，可无人值守跑完 |
 
 ## 常见问题
 
-- **双击 `Setup.ps1` 没反应或提示禁止运行脚本**：系统的 PowerShell 执行策略为 `Restricted`。在 `Setup.ps1` 所在目录打开命令提示符，运行 `powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1` 即可；也可以把执行策略改为 `RemoteSigned`。
+- **双击 `Setup.ps1` 提示「running scripts is disabled on this system」**：PowerShell 执行策略拦下了 `.ps1`。**双击同目录的 `Setup.cmd`** 即可，它已带 `-ExecutionPolicy Bypass`；也可以自己敲 `powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1`。
 - **为什么不再拦截 `!` `&` `(` `)`**：生成的脚本是 `.ps1`，参数值一律以单引号字符串字面量内嵌，这批字符在单引号里都是普通字符。CMD 时代必须拒绝它们，是因为 `SETLOCAL ENABLEDELAYEDEXPANSION` 会吞掉 `!`、未加引号的 `ECHO` / `CALL` 会把 `&` `|` `<` `>` `(` `)` 重新解释成命令分隔与重定向。
 - **哪些字符仍然不能用**：`%` 请写成 `:`、`*` 请写成 `#`、`?` 不支持、`"` 与回车换行一律拒绝。`?` 与 `"` 在 Windows 文件名里本就不合法，回车换行会打断脚本的行结构。
-- **压缩包必须与 `Setup.ps1` 同目录**，`7za.exe` 必须在 `Path` 中；打包分发时两者一起移动。
+- **输出路径里含半角单引号 ` ' `**：启动层里写死了 `& '%~dpn0.ps1'`，路径含 `'` 时这一行会被 PowerShell 解析错，`.ps1` 本体仍可手动运行。把安装包放在不含 `'` 的目录即可，例如桌面或 `%LocalAppData%`。
+- **压缩包必须与 `Setup.ps1` 同目录**，`7za.exe` 必须在 `Path` 中；打包分发时两个脚本与压缩包一起移动。
 - **`7za.exe` 找不到**：生成时报 `未找到 7za.exe 这个外部程序. . .` 退出 `2`，安装时报 `没有找到 7za.exe 这个外部程序！` 中止。请把 `7za.exe` 放进 `Path`。
 - **加 `Path` 之后当前终端没生效**：脚本已向系统广播 `WM_SETTINGCHANGE`，但已经打开的终端仍需重启才能拿到新 `Path`。
 
 ## 更新说明
+
+### v3.1
+
+**新增启动层 `Setup.cmd`**：
+
+- 生成 `Setup.ps1` 的同时在同目录生成同名的 `Setup.cmd`，内容固定为 `@ECHO OFF` 加一句 `POWERSHELL -ExecutionPolicy Bypass -NoProfile -Command "& '%~dpn0.ps1'"`；
+- 双击即可安装，不再需要先改系统执行策略 (实测 `Restricted` 下直接跑 `.ps1` 被拦下，跑 `Setup.cmd` 正常完成安装)；
+- `-O` 改名时启动层跟着改，例如 `-O ".\Setup.raw.ps1"` 同时得到 `Setup.raw.ps1` 与 `Setup.raw.cmd`；输出名不以 `.ps1` 结尾时在生成阶段直接报错，避免只写出半套产物。
+
+**去掉 `#Requires` 版本守卫**：
+
+- `Setup.ps1` 第一行改为头部注释，不再写 `#Requires -Version 5.1`；
+- 脚本仍只使用 Windows PowerShell 5.1 具备的能力，Windows 10 及以上自带的 5.1 可直接运行。
 
 ### v3
 
