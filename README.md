@@ -1,0 +1,143 @@
+# 压缩包简易安装脚本生成工具 (Rust 版)
+
+用 Rust 复刻 Gen-InstallScript2 的主要逻辑：给定一个压缩包与若干安装参数，生成一个自包含的 `Setup.ps1` 简易安装器。安装器自带防呆检查与 Y/n 确认，可完成**解压 → 重命名顶层文件夹 → 加入用户 `Path` → 创建桌面快捷方式 → 执行后处理脚本**的完整流程。
+
+与前任生成 `Setup.cmd` 不同，此版本把安装脚本整体改写成 PowerShell：`!`、`&`、`|`、`^`、`<`、`>`、`(`、`)`、`$`、`` ` ``、`'` 这些文件名里的合法字符不再需要回避，创建快捷方式也不再依赖 VBS。
+
+> 当前版本：**v3** (版本号以 `Cargo.toml` 为准)
+
+## 部署流程
+
+### 依赖说明
+
+| 程序 | 版本 | 说明 |
+| --- | :-: | --- |
+| `7za.exe` | 26.00 | 生成时分析压缩包形态；生成的 `Setup.ps1` 安装时同样需要它在 `Path` 中 |
+| Windows PowerShell | 5.1 | 运行生成的 `Setup.ps1` (Windows 10 及以上自带) |
+| Rust | ≥1.85 | 编译本工具 (可选，直接用现成 exe 则不需要) |
+
+### 具体步骤
+
+```bash
+# 1. 克隆项目到本地
+git clone <仓库地址>
+cd gen_install_script_3
+
+# 2. 编译，产物为 target\release\Gen-InstallScript3.exe
+cargo build --release
+
+# 3. 跑一遍测试套件 (可选，需要 7za.exe 与 powershell.exe)
+cargo test
+```
+
+部署验证：在新打开的命令提示符中输入 `Gen-InstallScript3 --version`，返回如下即部署成功：
+
+```
+压缩包简易安装脚本生成工具 v3
+```
+
+仓库自带 `utils\` 三脚本：`build.cmd` 编译并把 exe 复制到 `dist\`，`drop.cmd` 用本工具给自己生成安装包并放到桌面，`install.cmd` 一键串联并启动安装。
+
+## 使用说明
+
+工具提供 5 个子命令：`raw-config` 直接指定各个参数，`props`、`programs`、`programs-notop`、`games` 调用内置预设；无参数运行打印帮助。运行 `Gen-InstallScript3 --help` 或 `Gen-InstallScript3 <子命令> --help` 查看完整帮助。
+
+### 子命令
+
+| 子命令 | 安装位置 | 压缩包形态要求 | 说明 |
+| --- | --- | --- | --- |
+| `raw-config` | 自定义 `-ipd` | 任意 | 参数最全；支持 `-rd` 与 `-O`；单文件夹却未给 `-rd` 时安装会中止 |
+| `props` | `%LocalAppData%\Props` | 不能是单顶层文件夹 | 隐含加入 `Path`、跳过目录检查、不重命名 |
+| `programs` | `%LocalAppData%\Programs` | 必须是单顶层文件夹 | 顶层文件夹重命名为 `-pf`；`-psd` / `-st` 以 `-pf` 开头 |
+| `programs-notop` | `%LocalAppData%\Programs\<pf>` | 不能是单顶层文件夹 | 在 Programs 下创建 `-pf` 文件夹；`-psd` / `-st` 以 `-pf` 开头 |
+| `games` | `%LocalAppData%\Programs\Games` | 必须是单顶层文件夹 | 顶层文件夹重命名为 `-pf`；无 `-psd` |
+
+> **提示：** Notop 即「压缩包最外层没有一个单独的文件夹」(解压出散文件或散文件夹)。预设的形态要求不符时，生成阶段直接报错退出，不会生成脚本。
+
+### 参数
+
+| 参数 | 是否必填 | 说明 |
+| --- | :-: | --- |
+| `-zf, --zip_file` | 必填 | 要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 `.` 开头)，可以使用 `#` 这个通配符进行匹配；命中多个时取最后一个 |
+| `-uzp, --unzip_pattern` | 必填 | 要解压的具体文件；可以使用 `#` 这个通配符进行匹配；决定形态判定 |
+| `-ipd, --install_parent_dir` | 必填 | 父安装目录；也就是压缩包的解压目录 (仅 raw-config) |
+| `-pf, --program_folder` | 必填 | 子安装目录；请输入一个文件夹名 (programs / programs-notop / games) |
+| `-rd, --rename_dir` | 可选 | 子安装目录；只在解压出一个单独文件夹时生效，实际操作是把那个单独文件夹重命名为这里指定的名称 (仅 raw-config) |
+| `-psd, --path_sub_dir` | 可选 | 欲加入 `%Path%` 的目录路径；raw-config 中输入相对路径 (要添加父安装目录本身则输入 `.`)；programs / programs-notop 中输入以子安装目录 `--program_folder` 开头的相对路径；留空则不添加环境变量 |
+| `-st, --shortcut_target` | 可选 | 欲创建桌面快捷方式的文件路径；相对路径语义同 `--path_sub_dir`；留空则不创建快捷方式 |
+| `-sn, --shortcut_name` | 可选 | 桌面快捷方式的名称；留空则和目标文件名称一致 |
+| `-ps, --post_script` | 可选 | 后处理脚本路径；可为 `.cmd` 或 `.ps1`；相对路径 (相对于压缩包所在目录)；留空则表示没有后续脚本；存在性由安装时判断 |
+| `-sc, --skip_check` | 可选 | 当值为 `1` 时跳过目录检查，留空则不跳过；执行检查时，若目录已存在，会在询问用户后将其删除 (仅 raw-config) |
+| `-O, --output_file` | 可选 | 输出文件保存路径；留空则在当前工作路径下生成 `Setup.ps1` (仅 raw-config) |
+| `-v, --version` | 可选 | 打印版本信息 |
+
+### 示例
+
+```bash
+# Programs 预设：压缩包解压后必须是单独的一个文件夹，重命名为 NirCmd 并把 NirCmd 目录加入 Path
+Gen-InstallScript3 programs -zf ".\Setup.7z" -uzp "#" -pf "NirCmd" -psd "NirCmd"
+
+# Programs 预设 + 桌面快捷方式：-st 以 -pf 开头
+Gen-InstallScript3 programs -zf ".\MayeNano-#.zip" -uzp "MayeNano-#/#" -pf "Maye Nano" -st "Maye Nano/Maye Nano.exe" -sn "Maye"
+
+# 多卷 7z：-zf 指向第一卷
+Gen-InstallScript3 programs -zf ".\MayeNano-#.7z.001" -uzp "#" -pf "Maye Nano"
+
+# ProgramsNotop 预设：dist 内容直接打包，PATH 加安装目录下的 bin
+Gen-InstallScript3 programs-notop -zf ".\OpenCC-#.zip" -uzp "#" -pf "OpenCC" -psd "OpenCC/bin"
+
+# raw-config 直接指定各参数，并输出到指定文件
+Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "#.exe" -ipd ":LocalAppData:\Props" -psd "." -sc "1" -O ".\Setup.ps1"
+```
+
+> **注意：** 输入环境变量时，请使用 `:` 代替 `%` 防止展开；输入通配符时，请使用 `#` 代替 `*` 防止展开。参数值直接含有 `%`、`*`、`?`、`"` 或为绝对路径时会直接报错，请改用占位符与相对路径。
+
+### 生成的 Setup.ps1 做了什么
+
+1. 切到脚本所在目录，打印收集到的信息 (压缩档案、解压模式、解压目录、环境目录、快捷目标、快捷名称、后续脚本)；
+2. 检查压缩包是否存在、`7za.exe` 是否可用、解压模式能否匹配到文件，任一不满足即打印原因并 `PAUSE` 退出 `1`；
+3. 检查待安装目录，已存在则询问后删除 (`-sc 1` 或 `props` 预设跳过此步)；
+4. 询问 `确定继续？(Y/n)`；
+5. 建父目录 → `7za.exe` 解压 → 单文件夹时重命名 → 写入用户环境变量 `Path` → 创建桌面快捷方式 → 执行后处理脚本。
+
+生成的脚本**不接受任何运行时参数**，所有配置在生成时确定，头部以 `#` 注释记录完整生成命令，日后改参数可直接复制重跑。
+
+### 与 Setup.cmd 版本的差异
+
+| 项目 | `Setup.cmd` (Gen-InstallScript2) | `Setup.ps1` (本项目) |
+| --- | --- | --- |
+| 参数值里禁止的字符 | `!` `"` `&` `\|` `^` `<` `>` `(` `)` | 只剩 `%` `*` `?` `"` 与回车换行 |
+| 压缩包顶层文件夹名 | 同样受禁字符表约束，含 `!` 的包无法生成 | 不再校验，单引号字面量里一切原样 |
+| 转义方式 | 拒绝字符 | PowerShell 单引号字面量，`'` 转义成 `''` |
+| 创建快捷方式 | 生成临时 VBS 并调用 `cscript` | 直接调 `WScript.Shell` COM 对象 |
+| 写入用户 `Path` | 生成临时 `.ps1` 再 `powershell -File` | 脚本内联完成 |
+| 桌面路径 | `%UserProfile%\Desktop` | `[Environment]::GetFolderPath('Desktop')`，兼容重定向 |
+| 解压失败 | 不检查返回值，继续建快捷方式 | 检查 `7za.exe` 退出码，非 `0` 即中止 |
+| 文件编码 | UTF-8 + `CHCP 65001` + 每行补行尾空格 | UTF-8 **带 BOM** + CRLF，无需行尾空格 |
+| 输入重定向 | 无法无人值守 | 输入被重定向时跳过「按任意键」，可无人值守跑完 |
+
+## 常见问题
+
+- **双击 `Setup.ps1` 没反应或提示禁止运行脚本**：系统的 PowerShell 执行策略为 `Restricted`。在 `Setup.ps1` 所在目录打开命令提示符，运行 `powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1` 即可；也可以把执行策略改为 `RemoteSigned`。
+- **为什么不再拦截 `!` `&` `(` `)`**：生成的脚本是 `.ps1`，参数值一律以单引号字符串字面量内嵌，这批字符在单引号里都是普通字符。CMD 时代必须拒绝它们，是因为 `SETLOCAL ENABLEDELAYEDEXPANSION` 会吞掉 `!`、未加引号的 `ECHO` / `CALL` 会把 `&` `|` `<` `>` `(` `)` 重新解释成命令分隔与重定向。
+- **哪些字符仍然不能用**：`%` 请写成 `:`、`*` 请写成 `#`、`?` 不支持、`"` 与回车换行一律拒绝。`?` 与 `"` 在 Windows 文件名里本就不合法，回车换行会打断脚本的行结构。
+- **压缩包必须与 `Setup.ps1` 同目录**，`7za.exe` 必须在 `Path` 中；打包分发时两者一起移动。
+- **`7za.exe` 找不到**：生成时报 `未找到 7za.exe 这个外部程序. . .` 退出 `2`，安装时报 `没有找到 7za.exe 这个外部程序！` 中止。请把 `7za.exe` 放进 `Path`。
+- **加 `Path` 之后当前终端没生效**：脚本已向系统广播 `WM_SETTINGCHANGE`，但已经打开的终端仍需重启才能拿到新 `Path`。
+
+## 更新说明
+
+### v3
+
+第一个正式版本。
+
+**从 Gen-InstallScript2 复刻**：
+
+- 同样的 5 个子命令 (`raw-config` / `props` / `programs` / `programs-notop` / `games`)、同样的参数语义与占位符写法 (`:` 代替 `%`、`#` 代替 `*`)；
+- 生成时用 `7za.exe` 分析压缩包形态并把判定结果内嵌进脚本，安装时不再重复分析。
+
+**改用生成 `Setup.ps1`**：
+
+- 参数值以 PowerShell 单引号字面量内嵌，`!`、`&`、`|`、`^`、`<`、`>`、`(`、`)`、`$`、`` ` ``、`'` 都能原样工作，压缩包顶层文件夹名也不再受限；
+- 不再生成任何临时文件：快捷方式改用 `WScript.Shell` COM 对象，`Path` 写入改为脚本内联；
+- 文件以带 BOM 的 UTF-8 写出，避免 Windows PowerShell 5.1 按系统 ANSI 代码页解码导致中文乱码。
