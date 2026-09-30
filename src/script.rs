@@ -1,0 +1,438 @@
+//! 生成 `Setup.ps1`：模板填充、头部命令记录与文件写入。
+//!
+//! 与参考项目的 `Setup.cmd` 相比，这里的模板有两点结构性变化：
+//!
+//! 1. 不再依赖 VBS：创建桌面快捷方式改用 PowerShell 直接调 `WScript.Shell` COM 对象；
+//!    写入用户环境变量 `Path` 也不再落临时文件，直接在脚本内联完成。安装过程不再产生任何
+//!    临时文件。
+//! 2. 每个参数值都以 PowerShell 单引号字符串字面量内嵌 (其中的 `'` 转义成 `''`)，因此
+//!    `!`、`&`、`|`、`^`、`<`、`>`、`(`、`)`、`$`、`` ` ``、`;` 这类文件名里的合法字符
+//!    都能原样工作 —— CMD 时代靠"拒绝字符"回避的问题，在 PowerShell 里靠"正确转义"解决。
+//!
+//! 文件写成带 BOM 的 UTF-8 + CRLF：Windows PowerShell 5.1 对无 BOM 的文件按系统 ANSI
+//! 代码页解码，中文会乱码甚至语法报错。
+
+use crate::errors::Error;
+
+/// 生成工具的展示名与版本号。
+pub const PROGRAM_NAME: &str = "压缩包简易安装脚本生成工具";
+pub const VERSION: &str = "v3";
+
+/// 生成 `Setup.ps1` 所需的全部参数。
+pub struct ScriptParams<'a> {
+    pub zip_file: &'a str,
+    pub unzip_pattern: &'a str,
+    pub install_parent_dir: &'a str,
+    pub path_sub_dir: &'a str,
+    pub shortcut_target: &'a str,
+    pub shortcut_name: &'a str,
+    pub post_script: &'a str,
+    pub rename_dir: &'a str,
+    pub skip_check: &'a str,
+    pub is_single: bool,
+    pub top_level_folder: &'a str,
+}
+
+const TEMPLATE: &str = r##"#Requires -Version 5.1
+# 本脚本由 @@GENERATOR@@ 生成！
+# 完整生成命令 (可直接再次运行)：
+# @@COMMAND@@
+# --------------------------------
+
+$ErrorActionPreference = 'Continue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+$ScriptRoot = $PSScriptRoot
+if ([string]::IsNullOrEmpty($ScriptRoot)) { $ScriptRoot = (Get-Location).ProviderPath }
+Set-Location -LiteralPath $ScriptRoot
+try { $Host.UI.RawUI.WindowTitle = '简易安装脚本' } catch { }
+
+$MustExit = $false
+
+function Wait-AnyKey {
+    # 输入被重定向时无人按键，直接返回，方便无人值守地跑完整个安装
+    if ([Console]::IsInputRedirected) { return }
+    try { $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown') }
+    catch { Start-Sleep -Seconds 2 }
+}
+
+function Stop-Script {
+    Write-Host '由于以上原因，脚本中止！'
+    Write-Host '请按任意键退出. . .'
+    Wait-AnyKey
+    exit 1
+}
+
+function Fail-And-Exit {
+    param([string]$Message)
+    Write-Host $Message
+    Write-Host '--------------------------------'
+    Write-Host ''
+    Stop-Script
+}
+
+function Read-Answer {
+    param([string]$Prompt)
+    Write-Host $Prompt -NoNewline
+    return (Read-Host)
+}
+
+# 把一个相对路径解析成真实存在的绝对路径；支持由 # 还原出来的 * 通配符，不存在则返回空串。
+function Get-ExistingPath {
+    param([string]$Candidate)
+    if ([string]::IsNullOrEmpty($Candidate)) { return '' }
+    $hasWildcard = $Candidate.Contains('*') -or $Candidate.Contains('?')
+    $full = $Candidate
+    if (-not [System.IO.Path]::IsPathRooted($full)) { $full = Join-Path $ScriptRoot $Candidate }
+    if (-not $hasWildcard) {
+        try { $full = [System.IO.Path]::GetFullPath($full) } catch { }
+        if (Test-Path -LiteralPath $full) { return $full }
+        return ''
+    }
+    $hit = @(Get-ChildItem -Path $full -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($hit.Count -gt 0) { return $hit[0].FullName }
+    return ''
+}
+
+function Remove-TargetDir {
+    param([string]$Dir)
+    if (-not (Test-Path -LiteralPath $Dir)) { return }
+    Write-Host "目录 $Dir 已存在！将删除它！"
+    $answer = Read-Answer '确定删除？(Y/n)'
+    if ($answer -eq 'n') { $script:MustExit = $true; return }
+    Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# 把目录写入用户环境变量 Path：直接写注册表，不用 SETX
+# (SETX 超过 1024 字符会截断，还会把 REG_EXPAND_SZ 降级成 REG_SZ)；
+# 判重按分段字面量比较，不把路径当正则。
+function Add-UserPath {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return }
+    $target = $Dir.TrimEnd('\')
+    foreach ($part in ($env:Path -split ';')) {
+        if ($part.TrimEnd('\') -ieq $target) { return }
+    }
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+        if ($null -eq $key) { return }
+        $options = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        $raw = $key.GetValue('Path', '', $options)
+        if ([string]::IsNullOrEmpty($raw)) { $new = $Dir } else { $new = $Dir + ';' + $raw.TrimEnd(';') }
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains 'Path') { $kind = $key.GetValueKind('Path') }
+        $key.SetValue('Path', $new, $kind)
+        $key.Close()
+    } catch {
+        Write-Host "写入用户环境变量 Path 失败：$($_.Exception.Message)"
+        return
+    }
+    try {
+        if (-not ('Win32.NativeMethods' -as [type])) {
+            $sig = '[DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);'
+            $null = Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition $sig
+        }
+        $result = [UIntPtr]::Zero
+        $null = [Win32.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+    } catch { }
+    Write-Host "已将 $Dir 加入用户环境变量 Path"
+}
+
+# 创建桌面快捷方式：直接用 WScript.Shell COM 对象，不再生成临时 VBS、不再调用 cscript。
+function New-DesktopShortcut {
+    param([string]$TargetPath, [string]$Name)
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    if ([string]::IsNullOrEmpty($desktop)) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
+    if ([string]::IsNullOrEmpty($Name)) { $Name = [System.IO.Path]::GetFileNameWithoutExtension($TargetPath) }
+    $linkPath = Join-Path $desktop ($Name + '.lnk')
+    $parentDir = [System.IO.Path]::GetDirectoryName($TargetPath)
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $link = $shell.CreateShortcut($linkPath)
+        $link.TargetPath = $TargetPath
+        $link.WorkingDirectory = $parentDir
+        $link.Save()
+        $null = [System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+        Write-Host "已创建桌面快捷方式：$linkPath"
+    } catch {
+        Write-Host "创建桌面快捷方式失败：$($_.Exception.Message)"
+    }
+}
+
+Write-Host '收集基本信息中. . .'
+Write-Host ''
+Write-Host '--------------------------------'
+
+# 检查压缩档案情况：
+$ZipFile = @@ZIP_FILE@@
+$ZipFileResolved = Get-ExistingPath $ZipFile
+if ([string]::IsNullOrEmpty($ZipFileResolved)) {
+    $ZipFileResolved = Get-ExistingPath (Split-Path -Leaf $ZipFile)
+}
+if ([string]::IsNullOrEmpty($ZipFileResolved)) {
+    Fail-And-Exit "没有找到用于安装的 $ZipFile 这个压缩档案！"
+}
+$ZipFile = $ZipFileResolved
+Write-Host "压缩档案：$ZipFile"
+
+# 检查要解压的具体文件的情况：
+$SevenZip = ''
+foreach ($name in @('7za.exe', '7za')) {
+    $found = @(Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($found.Count -gt 0) { $SevenZip = $found[0].Source; break }
+}
+if ([string]::IsNullOrEmpty($SevenZip)) {
+    Fail-And-Exit '没有找到 7za.exe 这个外部程序！'
+}
+
+$UnzipPattern = @@UNZIP_PATTERN@@
+$listing = @(& $SevenZip l -sccUTF-8 -ba $ZipFile "-i!$UnzipPattern" 2>$null)
+$patternMatched = $false
+foreach ($line in $listing) { if ("$line".Contains('-')) { $patternMatched = $true; break } }
+if (-not $patternMatched) {
+    Fail-And-Exit "指定的 $UnzipPattern 这个解压模式无法匹配压缩档案 $ZipFile 里的任何文件！"
+}
+Write-Host "解压模式：$UnzipPattern"
+$MultiFiles = @@MULTI_FILES@@
+$TopLevelFolder = @@TOP_LEVEL_FOLDER@@
+
+# 检查安装路径情况：
+$InstallParentDir = [Environment]::ExpandEnvironmentVariables(@@INSTALL_PARENT_DIR@@)
+Write-Host "解压目录：$InstallParentDir"
+
+# 展示添加到用户环境变量 Path 的情况：
+$PathSubDir = @@PATH_SUB_DIR@@
+$PathDir = ''
+if ($PathSubDir -ne '') {
+    $PathDir = [System.IO.Path]::GetFullPath((Join-Path $InstallParentDir $PathSubDir))
+    Write-Host "环境目录：$PathDir"
+}
+
+# 展示创建快捷方式的情况：
+$ShortcutTarget = @@SHORTCUT_TARGET@@
+$ShortcutTargetFullName = ''
+if ($ShortcutTarget -ne '') {
+    $ShortcutTargetFullName = Join-Path $InstallParentDir $ShortcutTarget
+    Write-Host "快捷目标：$ShortcutTargetFullName"
+}
+
+# 展示快捷方式重命名的情况：
+$ShortcutName = @@SHORTCUT_NAME@@
+$ShortcutNameValid = ($ShortcutName -ne '') -and ($ShortcutTargetFullName -ne '')
+if ($ShortcutNameValid) { Write-Host "快捷名称：$ShortcutName.lnk" }
+
+# 展示后处理：
+$PostScript = @@POST_SCRIPT@@
+$PostScriptPath = Get-ExistingPath $PostScript
+if ($PostScriptPath -ne '') { Write-Host "后续脚本：$PostScriptPath" }
+
+$RenamedDir = @@RENAME_DIR@@
+if ($MultiFiles) {
+    Write-Host '注意事项：解压后会生成零散文件或文件夹'
+} else {
+    # 展示解压后是单文件夹的重命名情况：
+    if ($RenamedDir -eq '') {
+        Fail-And-Exit '没有指定变量 RenamedDir，而当前模式解压后仅生成一个文件夹，故此变量为必须！'
+    }
+    Write-Host "生成目录：$InstallParentDir\$TopLevelFolder"
+    Write-Host "目标目录：$InstallParentDir\$RenamedDir"
+    if ("$InstallParentDir\$TopLevelFolder" -ne "$InstallParentDir\$RenamedDir") {
+        Write-Host '注意事项：解压后所生成的目录与目标目录不一致，将会重命名前者'
+    }
+}
+
+Write-Host '--------------------------------'
+Write-Host ''
+$SkipCheck = @@SKIP_CHECK@@
+if ($SkipCheck) {
+    Write-Host '跳过目录检查已开启！'
+} else {
+    Write-Host '检查目录情况中. . .'
+    # 检查待安装目录的情况：
+    if ($MultiFiles) {
+        Remove-TargetDir $InstallParentDir
+    } else {
+        Remove-TargetDir (Join-Path $InstallParentDir $TopLevelFolder)
+        Remove-TargetDir (Join-Path $InstallParentDir $RenamedDir)
+    }
+    if ($MustExit) { Stop-Script }
+}
+if ($SkipCheck) {
+    Write-Host '即将开始安装. . .'
+} else {
+    Write-Host '检查完毕！继续将执行安装. . .'
+}
+$answer = Read-Answer '确定继续？(Y/n)'
+if ($answer -eq 'n') { Stop-Script }
+
+# 开始执行安装操作：
+$null = New-Item -ItemType Directory -Path $InstallParentDir -Force -ErrorAction SilentlyContinue
+& $SevenZip x -sccUTF-8 -y "-o$InstallParentDir" $ZipFile "-i!$UnzipPattern"
+if ($LASTEXITCODE -ne 0) {
+    Fail-And-Exit "解压失败！7za.exe 的退出码为 $LASTEXITCODE"
+}
+if (-not $MultiFiles) {
+    if ("$InstallParentDir\$TopLevelFolder" -ne "$InstallParentDir\$RenamedDir") {
+        try {
+            Rename-Item -LiteralPath (Join-Path $InstallParentDir $TopLevelFolder) -NewName $RenamedDir -ErrorAction Stop
+        } catch {
+            Write-Host "重命名目录失败：$($_.Exception.Message)"
+        }
+    }
+}
+if ($PathDir -ne '') { Add-UserPath $PathDir }
+if ($ShortcutTargetFullName -ne '') { New-DesktopShortcut -TargetPath $ShortcutTargetFullName -Name $ShortcutName }
+if ($PostScriptPath -ne '') { & $PostScriptPath }
+
+Write-Host ''
+Write-Host '全部完成！'
+Write-Host '请按任意键退出. . .'
+Wait-AnyKey
+exit 0
+"##;
+
+/// 把一个值转成 PowerShell 单引号字符串字面量 (单引号内的一切都是普通字符，`'` 写成 `''`)。
+fn literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn boolean(value: bool) -> String {
+    if value { "$true".to_string() } else { "$false".to_string() }
+}
+
+/// 按参考项目的规则回显命令行：首项原样，空值写成 `""`，`-flag=value` 保持等号形式，
+/// 其余一律加引号。
+fn quote_args(argv: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(argv.len());
+    for (index, arg) in argv.iter().enumerate() {
+        if index == 0 {
+            parts.push(arg.clone());
+        } else if arg.is_empty() {
+            parts.push("\"\"".to_string());
+        } else if arg.starts_with('-') {
+            match arg.split_once('=') {
+                Some((flag, value)) => {
+                    parts.push(format!("{flag}=\"{}\"", value.replace('"', "\"\"")));
+                }
+                None => parts.push(arg.clone()),
+            }
+        } else {
+            parts.push(format!("\"{}\"", arg.replace('"', "\"\"")));
+        }
+    }
+    parts.join(" ")
+}
+
+/// 生成脚本正文，行尾统一为 CRLF。
+pub fn build_script(params: &ScriptParams, argv: &[String], program: &str) -> String {
+    let mut program = program.to_string();
+    if program.contains(' ') || program.contains('"') {
+        program = format!("\"{}\"", program.replace('"', "\"\""));
+    }
+    let values: [(&str, String); 13] = [
+        ("GENERATOR", format!("{PROGRAM_NAME} {VERSION}")),
+        ("COMMAND", format!("{program} {}", quote_args(argv))),
+        ("ZIP_FILE", literal(params.zip_file)),
+        ("UNZIP_PATTERN", literal(params.unzip_pattern)),
+        ("INSTALL_PARENT_DIR", literal(params.install_parent_dir)),
+        ("PATH_SUB_DIR", literal(params.path_sub_dir)),
+        ("SHORTCUT_TARGET", literal(params.shortcut_target)),
+        ("SHORTCUT_NAME", literal(params.shortcut_name)),
+        ("POST_SCRIPT", literal(params.post_script)),
+        ("RENAME_DIR", literal(params.rename_dir)),
+        ("SKIP_CHECK", boolean(params.skip_check == "1")),
+        ("MULTI_FILES", boolean(!params.is_single)),
+        ("TOP_LEVEL_FOLDER", literal(params.top_level_folder)),
+    ];
+    let mut text = TEMPLATE.to_string();
+    for (key, value) in values {
+        text = text.replace(&format!("@@{key}@@"), &value);
+    }
+    let body = text.trim_end_matches(['\r', '\n']);
+    let mut lines: Vec<String> = body
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
+        .collect();
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    format!("{}\r\n", lines.join("\r\n"))
+}
+
+/// 写出脚本文件：带 BOM 的 UTF-8 + CRLF。
+pub fn write_script(
+    params: &ScriptParams,
+    argv: &[String],
+    program: &str,
+    output_path: &str,
+) -> Result<(), Error> {
+    let text = build_script(params, argv, program);
+    let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 3);
+    bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    bytes.extend_from_slice(text.as_bytes());
+    std::fs::write(output_path, bytes)
+        .map_err(|err| Error::User(format!("写入 {output_path} 失败！以下为错误详情：\n{err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScriptParams, build_script, literal, quote_args};
+
+    pub(crate) fn sample<'a>() -> ScriptParams<'a> {
+        ScriptParams {
+            zip_file: ".\\MayeNano-*.zip",
+            unzip_pattern: "MayeNano-*/*",
+            install_parent_dir: "%LocalAppData%\\Programs",
+            path_sub_dir: "Maye Nano",
+            shortcut_target: "Maye Nano\\Maye Nano.exe",
+            shortcut_name: "Maye",
+            post_script: "",
+            rename_dir: "Maye Nano",
+            skip_check: "",
+            is_single: true,
+            top_level_folder: "MayeNano-5.5.1.260409",
+        }
+    }
+
+    #[test]
+    fn single_quotes_are_escaped() {
+        assert_eq!(literal("O'Brien"), "'O''Brien'");
+        assert_eq!(literal("MAME Plus!"), "'MAME Plus!'");
+        assert_eq!(literal("A & B (C) | D"), "'A & B (C) | D'");
+        assert_eq!(literal("$env:Path `n ;"), "'$env:Path `n ;'");
+    }
+
+    #[test]
+    fn template_placeholders_are_all_replaced() {
+        let text = build_script(&sample(), &["main.rs".to_string()], "Gen-InstallScript3");
+        assert!(!text.contains("@@"), "还有未替换的占位符");
+        assert!(text.contains("$ZipFile = '.\\MayeNano-*.zip'"));
+        assert!(text.contains("$MultiFiles = $false"));
+        assert!(text.contains("$SkipCheck = $false"));
+        assert!(text.contains("# 本脚本由 压缩包简易安装脚本生成工具 v3 生成！"));
+        assert!(!text.contains('\u{ff08}'), "正文里不允许出现全角圆括号");
+    }
+
+    #[test]
+    fn crlf_and_no_trailing_spaces() {
+        let text = build_script(&sample(), &["main.rs".to_string()], "Gen-InstallScript3");
+        assert!(text.ends_with("\r\n"));
+        for line in text.split("\r\n") {
+            assert_eq!(line.trim_end(), line, "行尾不应有空白：{line}");
+        }
+    }
+
+    #[test]
+    fn command_line_is_recorded() {
+        // argv 不含程序自身路径：第 0 项是子命令，原样回显
+        let argv = vec![
+            "programs".to_string(),
+            "-zf".to_string(),
+            ".\\Setup.7z".to_string(),
+            "-pf".to_string(),
+            String::new(),
+        ];
+        assert_eq!(quote_args(&argv), "programs -zf \".\\Setup.7z\" -pf \"\"");
+    }
+}

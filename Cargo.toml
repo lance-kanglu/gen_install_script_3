@@ -1,0 +1,19 @@
+[package]
+name = "gen_install_script_3"
+version = "3.0.0"
+edition = "2024"
+description = "压缩包简易安装脚本生成工具 (Rust 复刻版，生成 Setup.ps1)"
+license = "MIT"
+
+[[bin]]
+name = "Gen-InstallScript3"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
