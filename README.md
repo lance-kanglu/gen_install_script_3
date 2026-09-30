@@ -54,7 +54,7 @@ cargo test
 
 | 子命令 | 安装位置 | 压缩包形态要求 | 说明 |
 | --- | --- | --- | --- |
-| `raw-config` | 自定义 `-ipd` | 任意 | 参数最全；支持 `-rd` 与 `-O`；单文件夹却未给 `-rd` 时安装会中止 |
+| `raw-config` | 自定义 `-ipd` | 任意 | 参数最全；支持 `-rd` 与 `-O`；单文件夹时 `-rd` 必填，未给时生成阶段直接报错 |
 | `props` | `%LocalAppData%\Props` | 不能是单顶层文件夹 | 隐含加入 `Path`、跳过目录检查、不重命名 |
 | `programs` | `%LocalAppData%\Programs` | 必须是单顶层文件夹 | 顶层文件夹重命名为 `-pf`；`-psd` / `-st` 以 `-pf` 开头 |
 | `programs-notop` | `%LocalAppData%\Programs\<pf>` | 不能是单顶层文件夹 | 在 Programs 下创建 `-pf` 文件夹；`-psd` / `-st` 以 `-pf` 开头 |
@@ -66,11 +66,11 @@ cargo test
 
 | 参数 | 是否必填 | 说明 |
 | --- | :-: | --- |
-| `-zf, --zip_file` | 必填 | 要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 `.` 开头)，可以直接使用 `*` 与 `?` 通配符进行匹配；命中多个时取最后一个 |
+| `-zf, --zip_file` | 必填 | 要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 `.` 开头)，可以直接使用 `*` 与 `?` 通配符进行匹配；通配符须唯一匹配到一个文件，命中多个时生成阶段直接报错 |
 | `-uzp, --unzip_pattern` | 必填 | 要解压的具体文件；可以直接使用 `*` 与 `?` 通配符进行匹配；决定形态判定 |
 | `-ipd, --install_parent_dir` | 必填 | 父安装目录；也就是压缩包的解压目录 (仅 raw-config) |
 | `-pf, --program_folder` | 必填 | 子安装目录；请输入一个文件夹名 (programs / programs-notop / games) |
-| `-rd, --rename_dir` | 可选 | 子安装目录；只在解压出一个单独文件夹时生效，实际操作是把那个单独文件夹重命名为这里指定的名称 (仅 raw-config) |
+| `-rd, --rename_dir` | 条件必填 | 子安装目录；只在解压出一个单独文件夹时生效 (此时必填，想保留原名就填原名)，实际操作是把那个单独文件夹重命名为这里指定的名称 (仅 raw-config) |
 | `-psd, --path_sub_dir` | 可选 | 欲加入 `%Path%` 的目录路径；raw-config 中输入相对路径 (要添加父安装目录本身则输入 `.`)；programs / programs-notop 中输入以子安装目录 `--program_folder` 开头的相对路径；留空则不添加环境变量 |
 | `-st, --shortcut_target` | 可选 | 欲创建桌面快捷方式的文件路径；相对路径语义同 `--path_sub_dir`；留空则不创建快捷方式 |
 | `-sn, --shortcut_name` | 可选 | 桌面快捷方式的名称；留空则和目标文件名称一致 |
@@ -95,10 +95,10 @@ Gen-InstallScript3 programs -zf ".\MayeNano-*.7z.001" -uzp "*" -pf "Maye Nano"
 Gen-InstallScript3 programs-notop -zf ".\OpenCC-*.zip" -uzp "*" -pf "OpenCC" -psd "OpenCC/bin"
 
 # raw-config 直接指定各参数，并输出到指定文件
-Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "#.exe" -ipd ":LocalAppData:\Props" -psd "." -sc "1" -O ".\Setup.ps1"
+Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "*.exe" -ipd ":LocalAppData:\Props" -psd "." -sc "1" -O ".\Setup.ps1"
 ```
 
-> **注意：** 输入环境变量时，请使用 `:` 代替 `%` 防止展开；`--zip_file` 与 `--unzip_pattern` 可直接使用 `*` 与 `?` 通配符。其余参数值直接含有 `*`、`?`、`%`、`"` 或为绝对路径时会直接报错，请改用相对路径。
+> **注意：** 输入环境变量时，请使用 `:` 代替 `%` 防止展开；`--zip_file` 与 `--unzip_pattern` 可直接使用 `*` 与 `?` 通配符 (其中 `--zip_file` 须唯一匹配到一个文件)。其余参数值直接含有 `*`、`?`、`%`、`"` 或为绝对路径时会直接报错，请改用相对路径。
 
 ### 生成的 Setup.ps1 做了什么
 
