@@ -1,4 +1,4 @@
-//! 生成 `Setup.ps1`：模板填充、头部命令记录与文件写入。
+//! 生成 `Setup.ps1` (安装脚本本体) 与 `Setup.cmd` (启动层)：模板填充、头部命令记录与文件写入。
 //!
 //! 与参考项目的 `Setup.cmd` 相比，这里的模板有两点结构性变化：
 //!
@@ -9,14 +9,18 @@
 //!    `!`、`&`、`|`、`^`、`<`、`>`、`(`、`)`、`$`、`` ` ``、`;` 这类文件名里的合法字符
 //!    都能原样工作 —— CMD 时代靠"拒绝字符"回避的问题，在 PowerShell 里靠"正确转义"解决。
 //!
-//! 文件写成带 BOM 的 UTF-8 + CRLF：Windows PowerShell 5.1 对无 BOM 的文件按系统 ANSI
-//! 代码页解码，中文会乱码甚至语法报错。
+//! 脚本本体写成带 BOM 的 UTF-8 + CRLF：Windows PowerShell 5.1 对无 BOM 的文件按系统 ANSI
+//! 代码页解码，中文会乱码甚至语法报错。启动层 `.cmd` 则是纯 ASCII + CRLF，且绝不能带 BOM，
+//! 否则 `@ECHO OFF` 那一行会被当成命令执行。
+//!
+//! 兼容性：脚本只用 Windows PowerShell 5.1 就具备的能力 (Windows 10 及以上自带)，不写
+//! `#Requires` 守卫，以免在自带的 5.1 上留下无谓的版本声明。
 
 use crate::errors::Error;
 
 /// 生成工具的展示名与版本号。
 pub const PROGRAM_NAME: &str = "压缩包简易安装脚本生成工具";
-pub const VERSION: &str = "v3";
+pub const VERSION: &str = "v3.1";
 
 /// 生成 `Setup.ps1` 所需的全部参数。
 pub struct ScriptParams<'a> {
@@ -33,8 +37,15 @@ pub struct ScriptParams<'a> {
     pub top_level_folder: &'a str,
 }
 
-const TEMPLATE: &str = r##"#Requires -Version 5.1
-# 本脚本由 @@GENERATOR@@ 生成！
+/// 启动层 `Setup.cmd` 的内容。
+///
+/// 双击 `.ps1` 时若系统执行策略为 `Restricted` 会被拦下，而 `.cmd` 不受执行策略约束。
+/// 这里用 `%~dpn0.ps1` 定位同名的 PowerShell 脚本 (所以启动层必须与 `.ps1` 同名)，
+/// 并显式带上 `-ExecutionPolicy Bypass`。
+pub const LAUNCHER: &str =
+    "@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -Command \"& '%~dpn0.ps1'\"\r\n";
+
+const TEMPLATE: &str = r##"# 本脚本由 @@GENERATOR@@ 生成！
 # 完整生成命令 (可直接再次运行)：
 # @@COMMAND@@
 # --------------------------------
@@ -365,17 +376,36 @@ pub fn write_script(
     program: &str,
     output_path: &str,
 ) -> Result<(), Error> {
+    // 先校验启动层路径，避免只写出半套产物
+    let launcher = launcher_path(output_path)?;
     let text = build_script(params, argv, program);
     let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 3);
     bytes.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     bytes.extend_from_slice(text.as_bytes());
     std::fs::write(output_path, bytes)
-        .map_err(|err| Error::User(format!("写入 {output_path} 失败！以下为错误详情：\n{err}")))
+        .map_err(|err| Error::User(format!("写入 {output_path} 失败！以下为错误详情：\n{err}")))?;
+    std::fs::write(&launcher, LAUNCHER)
+        .map_err(|err| Error::User(format!("写入 {launcher} 失败！以下为错误详情：\n{err}")))?;
+    Ok(())
+}
+
+/// 由 `.ps1` 输出路径推出同名的 `.cmd` 启动层路径。
+///
+/// 启动层靠 `%~dpn0.ps1` 定位脚本本体，所以输出名必须以 `.ps1` 结尾，否则启动层必然指向
+/// 一个不存在的文件。
+pub fn launcher_path(output_path: &str) -> Result<String, Error> {
+    if !output_path.to_ascii_lowercase().ends_with(".ps1") {
+        return Err(Error::User(
+            "指定的 --output_file 有误，必须以 .ps1 结尾！随附的 .cmd 启动层要用 %~dpn0.ps1 定位同名脚本"
+                .to_string(),
+        ));
+    }
+    Ok(format!("{}.cmd", &output_path[..output_path.len() - 4]))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ScriptParams, build_script, literal, quote_args};
+    use super::{LAUNCHER, ScriptParams, build_script, launcher_path, literal, quote_args};
 
     pub(crate) fn sample<'a>() -> ScriptParams<'a> {
         ScriptParams {
@@ -408,8 +438,33 @@ mod tests {
         assert!(text.contains("$ZipFile = '.\\MayeNano-*.zip'"));
         assert!(text.contains("$MultiFiles = $false"));
         assert!(text.contains("$SkipCheck = $false"));
-        assert!(text.contains("# 本脚本由 压缩包简易安装脚本生成工具 v3 生成！"));
+        assert!(text.contains("# 本脚本由 压缩包简易安装脚本生成工具 v3.1 生成！"));
         assert!(!text.contains('\u{ff08}'), "正文里不允许出现全角圆括号");
+    }
+
+    #[test]
+    fn script_starts_with_the_header_and_has_no_requires() {
+        let text = build_script(&sample(), &["main.rs".to_string()], "Gen-InstallScript3");
+        assert!(text.starts_with("# 本脚本由 "), "第一行应是头部注释");
+        assert!(!text.contains("#Requires"), "不再写 #Requires 守卫");
+    }
+
+    #[test]
+    fn launcher_is_ascii_crlf_and_without_bom() {
+        assert_eq!(
+            LAUNCHER,
+            "@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -Command \"& '%~dpn0.ps1'\"\r\n"
+        );
+        assert!(LAUNCHER.is_ascii());
+        assert!(!LAUNCHER.starts_with('\u{feff}'));
+    }
+
+    #[test]
+    fn launcher_path_mirrors_the_script_name() {
+        assert_eq!(launcher_path(".\\Setup.ps1").unwrap(), ".\\Setup.cmd");
+        assert_eq!(launcher_path("out\\My App.PS1").unwrap(), "out\\My App.cmd");
+        assert!(launcher_path(".\\Setup.cmd").is_err());
+        assert!(launcher_path(".\\Setup").is_err());
     }
 
     #[test]

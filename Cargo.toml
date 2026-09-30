@@ -1,8 +1,8 @@
 [package]
 name = "gen_install_script_3"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2024"
-description = "压缩包简易安装脚本生成工具 (Rust 复刻版，生成 Setup.ps1)"
+description = "压缩包简易安装脚本生成工具 (Rust 复刻版，生成 Setup.ps1 与启动层 Setup.cmd)"
 license = "MIT"
 
 [[bin]]

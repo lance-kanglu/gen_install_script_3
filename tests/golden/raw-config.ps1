@@ -1,5 +1,4 @@
-﻿#Requires -Version 5.1
-# 本脚本由 压缩包简易安装脚本生成工具 v3 生成！
+﻿# 本脚本由 压缩包简易安装脚本生成工具 v3.1 生成！
 # 完整生成命令 (可直接再次运行)：
 # Gen-InstallScript3 raw-config -zf ".\TestApp.7z" -uzp "#" -ipd ":TEMP:\gis3-raw-test" -rd "MAME Plus! (x) & y" -st "MAME Plus! (x) & y/a.exe" -sn "MAME Plus!" -sc "1" -O ".\Setup.raw.ps1"
 # --------------------------------

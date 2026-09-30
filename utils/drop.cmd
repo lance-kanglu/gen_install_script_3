@@ -20,6 +20,7 @@ IF ERRORLEVEL 1 GOTO GenFailed
 POPD
 MOVE "dist\Setup.7z" "%UserProfile%\Desktop\%ProjectName%"
 MOVE "dist\Setup.ps1" "%UserProfile%\Desktop\%ProjectName%"
+MOVE "dist\Setup.cmd" "%UserProfile%\Desktop\%ProjectName%"
 
 ECHO Done! Press any key to exit . . .
 PAUSE>NUL
@@ -28,7 +29,7 @@ START .
 EXIT /B 0
 
 :GenFailed
-ECHO Generating 'Setup.ps1' failed! Press any key to exit . . .
+ECHO Generating 'Setup.ps1' and 'Setup.cmd' failed! Press any key to exit . . .
 PAUSE>NUL
 EXIT /B 1
 

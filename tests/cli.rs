@@ -107,7 +107,7 @@ fn version_is_printed() {
     let output = run(&["--version"], &manifest_dir());
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("压缩包简易安装脚本生成工具 v3"), "{text}");
+    assert!(text.contains("压缩包简易安装脚本生成工具 v3.1"), "{text}");
 }
 
 #[test]
@@ -153,6 +153,59 @@ fn cmd_special_characters_are_now_accepted() {
     assert!(script.contains("$ShortcutName"), "生成脚本结构异常");
     assert!(script.contains(r"$RenamedDir = 'MAME Plus! (x) & y $ ''z'"), "特殊字符没有被正确转义");
     assert!(!script.contains('（'), "生成脚本里不允许出现全角圆括号");
+    assert!(!script.contains("#Requires"), "不再写 #Requires 守卫");
+    // 文件带 UTF-8 BOM，这里先剥掉再看首行
+    assert!(script.trim_start_matches('\u{feff}').starts_with("# 本脚本由 "), "第一行应是头部注释");
+}
+
+#[test]
+fn launcher_is_written_alongside_the_script() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("launcher");
+    build_archive(&dir.path);
+    let output =
+        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "#", "-pf", "Test App"], &dir.path);
+    assert_eq!(output.status.code(), Some(0));
+
+    let bytes = std::fs::read(dir.join("Setup.cmd")).expect("未生成 Setup.cmd 启动层");
+    assert_eq!(
+        bytes,
+        b"@ECHO OFF\r\nPOWERSHELL -ExecutionPolicy Bypass -NoProfile -Command \"& '%~dpn0.ps1'\"\r\n",
+        "启动层内容与约定不一致"
+    );
+    assert_ne!(&bytes[..3], b"\xEF\xBB\xBF", "启动层绝不能带 BOM");
+}
+
+#[test]
+fn output_file_without_ps1_extension_is_rejected() {
+    if !has_7za() {
+        eprintln!("跳过：未找到 7za.exe");
+        return;
+    }
+    let dir = TempDir::new("bad-output");
+    build_archive(&dir.path);
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\TestApp.7z",
+            "-uzp",
+            "#",
+            "-ipd",
+            ":TEMP:\\x",
+            "-O",
+            ".\\Setup.txt",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("必须以 .ps1 结尾"), "{text}");
+    assert!(!dir.join("Setup.txt").exists(), "校验失败时不应写出半套产物");
+    assert!(!dir.join("Setup.cmd").exists(), "校验失败时不应写出半套产物");
 }
 
 #[test]
@@ -217,6 +270,9 @@ fn golden_raw_config_with_special_characters() {
     );
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     check_golden("raw-config.ps1", &std::fs::read(dir.join("Setup.raw.ps1")).unwrap());
+    // -O 指定别的名字时，启动层跟着改名为同名的 .cmd
+    assert!(dir.join("Setup.raw.cmd").is_file(), "启动层名没有跟着 -O 走");
+    assert!(!dir.join("Setup.cmd").exists(), "不应在别处多生成一个启动层");
 }
 
 #[test]

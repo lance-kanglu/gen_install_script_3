@@ -14,7 +14,8 @@ use crate::normalize::{normalize_param, strip_folder_prefix};
 use crate::script::{PROGRAM_NAME, ScriptParams, VERSION, write_script};
 
 const DESCRIPTION: &str = "简易安装脚本生成工具，使用 raw-config 子命令直接指定各个参数，使用其他子命令调用预设；\
-输入环境变量时，请使用 : 代替 % 防止展开，输入通配符时，请使用 # 代替 * 防止展开";
+输入环境变量时，请使用 : 代替 % 防止展开，输入通配符时，请使用 # 代替 * 防止展开；\
+生成 Setup.ps1 的同时会在同目录生成同名的 Setup.cmd 启动层";
 
 const HELP_ZF: &str = "要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 . 开头)，可以使用 # 这个通配符进行匹配";
 const HELP_UZP: &str = "要解压的具体文件；可以使用 # 这个通配符进行匹配";
@@ -35,7 +36,7 @@ const HELP_PF_TOP: &str =
 const HELP_PF_NOTOP: &str =
     "子安装目录；请输入一个文件夹名；此模式下将在父安装目录下创建这里指定的文件夹";
 const HELP_SC: &str = "当值为 1 时，会跳过对父安装目录、解压后那个单独文件夹与子安装目录的检查，留空则不跳过；执行检查时，若目录已存在，会在询问用户后将其删除";
-const HELP_O: &str = "输出文件保存路径；留空则在当前工作路径下创建 Setup.ps1";
+const HELP_O: &str = "输出文件保存路径；必须以 .ps1 结尾；留空则在当前工作路径下创建 Setup.ps1；同时会在同目录生成同名的 .cmd 启动层";
 
 const ABOUT_RAW_CONFIG: &str = "结合参数生成简易安装脚本 Setup.ps1";
 const ABOUT_PROPS: &str = "根据 Props 预设结合参数生成简易安装脚本 Setup.ps1；此模式下父安装目录固定为 %LocalAppData%\\Props 且将加入 %Path%，若已经加入则忽略";
