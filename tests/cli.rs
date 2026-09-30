@@ -331,6 +331,70 @@ fn generated_script_falls_back_to_registry_7z() {
     let _ = std::fs::remove_dir_all(&install_dir);
 }
 
+/// 生成一个定向到临时安装目录的 raw-config 安装脚本，并预置与压缩包顶层文件夹同名的
+/// 目录及哨兵文件，让安装时的删除询问必然触发。
+fn prepare_install_with_existing_dir(tag: &str) -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new(tag);
+    build_archive(&dir.path);
+    let install_dir = std::env::temp_dir().join(format!("gis3-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let target = install_dir.join("TestApp");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("sentinel.txt"), b"keep me").unwrap();
+    let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
+    let output = run(
+        &["raw-config", "-zf", ".\\TestApp.7z", "-uzp", "#", "-ipd", &ipd, "-rd", "Test App"],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    (dir, install_dir, target)
+}
+
+/// 以给定 stdin 拉起 Setup.cmd (模拟双击)，返回 stdout 与退出码。
+fn launch_installer(dir: &TempDir, input: &str) -> (String, Option<i32>) {
+    let answer = dir.path.join("answer.txt");
+    std::fs::write(&answer, input).unwrap();
+    let result = Command::new("cmd.exe")
+        .arg("/c")
+        .arg(dir.path.join("Setup.cmd"))
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
+        .output()
+        .expect("无法启动 cmd.exe");
+    (String::from_utf8_lossy(&result.stdout).into_owned(), result.status.code())
+}
+
+/// 目录已存在时，删除确认默认否：直接回车必须中止安装且不删任何东西。
+#[test]
+fn delete_prompt_defaults_to_no() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let (dir, install_dir, target) = prepare_install_with_existing_dir("delno");
+    let (stdout, code) = launch_installer(&dir, "\r\n");
+    assert_eq!(code, Some(1), "默认回答应中止安装：\n{stdout}");
+    assert!(stdout.contains("中止"), "没有中止提示：\n{stdout}");
+    assert!(target.join("sentinel.txt").is_file(), "默认回答竟然删除了目录");
+    let _ = std::fs::remove_dir_all(&install_dir);
+}
+
+/// 明确回答 y (删除 y + 继续 y) 才会删除旧目录并完成安装。
+#[test]
+fn delete_prompt_accepts_explicit_yes() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let (dir, install_dir, target) = prepare_install_with_existing_dir("delyes");
+    let (stdout, code) = launch_installer(&dir, "y\r\ny\r\n");
+    assert_eq!(code, Some(0), "明确确认应完成安装：\n{stdout}");
+    assert!(stdout.contains("全部完成！"), "脚本没有跑到结束：\n{stdout}");
+    assert!(!target.exists(), "旧目录没有被删除");
+    assert!(install_dir.join("Test App").join("a.exe").is_file(), "没有解压出新文件");
+    let _ = std::fs::remove_dir_all(&install_dir);
+}
+
 #[test]
 fn output_file_without_ps1_extension_is_rejected() {
     if !has_tool() {

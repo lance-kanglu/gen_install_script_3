@@ -63,9 +63,13 @@ function Remove-TargetDir {
     param([string]$Dir)
     if (-not (Test-Path -LiteralPath $Dir)) { return }
     Write-Host "目录 $Dir 已存在！将删除它！"
-    $answer = Read-Answer '确定删除？(Y/n)'
-    if ($answer -eq 'n') { $script:MustExit = $true; return }
+    # 默认不删除：只有明确回答 y (大小写均可) 才动手，直接回车或其他回答一律中止
+    $answer = Read-Answer '确定删除？(y/N)'
+    if ($answer -ne 'y') { $script:MustExit = $true; return }
     Remove-Item -LiteralPath $Dir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Dir) {
+        Fail-And-Exit "删除目录 $Dir 失败！请检查是否有文件正被占用等问题，处理后重新运行"
+    }
 }
 
 # 把目录写入用户环境变量 Path：直接写注册表，不用 SETX
