@@ -7,11 +7,8 @@ use std::path::PathBuf;
 ///
 /// 模式里的 `\` 与 `/` 都当作目录分隔符；`*` 与 `?` 是通配符；命中的路径必须真实存在。
 pub fn glob(pattern: &str) -> Vec<String> {
-    let components: Vec<String> = pattern
-        .split(['\\', '/'])
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect();
+    let components: Vec<String> =
+        pattern.split(['\\', '/']).filter(|part| !part.is_empty()).map(str::to_string).collect();
     let mut results = Vec::new();
     walk(PathBuf::from("."), &components, &mut results);
     results.sort();

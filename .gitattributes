@@ -1,5 +1,5 @@
 # 默认按文本处理，检出时统一用 LF
-* text=auto
+* text=auto eol=lf
 
 # CMD 脚本必须 CRLF：行长只有 LF 时 cmd.exe 会吃掉每行首字符
 *.cmd text eol=crlf

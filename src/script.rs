@@ -350,10 +350,8 @@ pub fn build_script(params: &ScriptParams, argv: &[String], program: &str) -> St
         text = text.replace(&format!("@@{key}@@"), &value);
     }
     let body = text.trim_end_matches(['\r', '\n']);
-    let mut lines: Vec<String> = body
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_string())
-        .collect();
+    let mut lines: Vec<String> =
+        body.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect();
     while lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }

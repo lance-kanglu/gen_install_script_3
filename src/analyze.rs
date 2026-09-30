@@ -55,10 +55,10 @@ pub fn parse_listing(text: &str) -> Shape {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if let Some(path) = line.strip_prefix("Path = ") {
             entries.push((path.trim().to_string(), false));
-        } else if let Some(attributes) = line.strip_prefix("Attributes = ") {
-            if let Some(last) = entries.last_mut() {
-                last.1 = attributes.contains('D');
-            }
+        } else if let Some(attributes) = line.strip_prefix("Attributes = ")
+            && let Some(last) = entries.last_mut()
+        {
+            last.1 = attributes.contains('D');
         }
     }
     if entries.is_empty() {

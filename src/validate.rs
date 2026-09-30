@@ -24,15 +24,9 @@ pub const FORBIDDEN: &[Forbidden] = &[
         display: "%",
         hint: "在 cmd 里会先于本程序被展开，请用 : 代替 % 防止展开",
     },
+    Forbidden { ch: '*', display: "*", hint: "是通配符，请用 # 代替 * 防止展开" },
     Forbidden {
-        ch: '*',
-        display: "*",
-        hint: "是通配符，请用 # 代替 * 防止展开",
-    },
-    Forbidden {
-        ch: '?',
-        display: "?",
-        hint: "是通配符，本工具不接受 ?，请用 # 代替 *",
+        ch: '?', display: "?", hint: "是通配符，本工具不接受 ?，请用 # 代替 *"
     },
     Forbidden {
         ch: '"',
@@ -40,14 +34,10 @@ pub const FORBIDDEN: &[Forbidden] = &[
         hint: "会干扰向 7za.exe 传参时的引号配对，Windows 文件名本身也不允许它",
     },
     Forbidden {
-        ch: '\r',
-        display: "\\r",
-        hint: "回车会打断脚本的行结构，无法写进单引号字面量",
+        ch: '\r', display: "\\r", hint: "回车会打断脚本的行结构，无法写进单引号字面量"
     },
     Forbidden {
-        ch: '\n',
-        display: "\\n",
-        hint: "换行会打断脚本的行结构，无法写进单引号字面量",
+        ch: '\n', display: "\\n", hint: "换行会打断脚本的行结构，无法写进单引号字面量"
     },
 ];
 

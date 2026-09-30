@@ -16,12 +16,7 @@ fn manifest_dir() -> PathBuf {
 }
 
 fn has_7za() -> bool {
-    Command::new("7za.exe")
-        .arg("i")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok()
+    Command::new("7za.exe").arg("i").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
 }
 
 struct TempDir {
@@ -83,8 +78,9 @@ fn check_golden(name: &str, actual: &[u8]) {
         eprintln!("已更新参照 {}", path.display());
         return;
     }
-    let expected = std::fs::read(&path)
-        .unwrap_or_else(|_| panic!("缺少参照 {}，可运行 UPDATE_GOLDEN=1 cargo test 生成", path.display()));
+    let expected = std::fs::read(&path).unwrap_or_else(|_| {
+        panic!("缺少参照 {}，可运行 UPDATE_GOLDEN=1 cargo test 生成", path.display())
+    });
     if expected != actual {
         let expected = String::from_utf8_lossy(&expected);
         let actual_text = String::from_utf8_lossy(actual);
@@ -148,25 +144,14 @@ fn cmd_special_characters_are_now_accepted() {
     let dir = TempDir::new("special");
     build_archive(&dir.path);
     let output = run(
-        &[
-            "programs",
-            "-zf",
-            ".\\TestApp.7z",
-            "-uzp",
-            "#",
-            "-pf",
-            "MAME Plus! (x) & y $ 'z",
-        ],
+        &["programs", "-zf", ".\\TestApp.7z", "-uzp", "#", "-pf", "MAME Plus! (x) & y $ 'z"],
         &dir.path,
     );
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     let script = std::fs::read_to_string(dir.join("Setup.ps1")).unwrap();
     // 值原样保留，只有单引号被转义
     assert!(script.contains("$ShortcutName"), "生成脚本结构异常");
-    assert!(
-        script.contains(r"$RenamedDir = 'MAME Plus! (x) & y $ ''z'"),
-        "特殊字符没有被正确转义"
-    );
+    assert!(script.contains(r"$RenamedDir = 'MAME Plus! (x) & y $ ''z'"), "特殊字符没有被正确转义");
     assert!(!script.contains('（'), "生成脚本里不允许出现全角圆括号");
 }
 

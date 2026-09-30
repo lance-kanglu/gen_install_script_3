@@ -18,17 +18,16 @@ const DESCRIPTION: &str = "简易安装脚本生成工具，使用 raw-config �
 
 const HELP_ZF: &str = "要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 . 开头)，可以使用 # 这个通配符进行匹配";
 const HELP_UZP: &str = "要解压的具体文件；可以使用 # 这个通配符进行匹配";
-const HELP_UZP_TOP: &str = "要解压的具体文件；可以使用 # 这个通配符进行匹配；此模式下要求解压后必须为一个单独文件夹";
+const HELP_UZP_TOP: &str =
+    "要解压的具体文件；可以使用 # 这个通配符进行匹配；此模式下要求解压后必须为一个单独文件夹";
 const HELP_UZP_NOTOP: &str =
     "要解压的具体文件；可以使用 # 这个通配符进行匹配；此模式下要求解压后不能为一个单独文件夹";
 const HELP_IPD: &str = "父安装目录；也就是压缩包的解压目录";
 const HELP_RD: &str = "子安装目录；请输入一个文件夹名；只在解压出一个单独文件夹时，才会生效，实际操作是将那个单独文件夹重命名为这里指定的名称";
 const HELP_PSD: &str = "欲加入 %Path% 的目录路径；请输入相对路径，不要以 . 开头 (相对于父安装目录 --install_parent_dir)；留空则不添加环境变量；如果要添加的路径就是父安装目录，请输入 .";
-const HELP_PSD_PROGRAMS: &str =
-    "欲加入 %Path% 的目录路径；请输入相对路径，以子安装目录 --program_folder 开头；留空则不添加环境变量";
+const HELP_PSD_PROGRAMS: &str = "欲加入 %Path% 的目录路径；请输入相对路径，以子安装目录 --program_folder 开头；留空则不添加环境变量";
 const HELP_ST: &str = "欲创建桌面快捷方式的文件路径；请输入相对路径，不要以 . 开头 (相对于父安装目录 --install_parent_dir)；留空则不创建快捷方式";
-const HELP_ST_PROGRAMS: &str =
-    "欲创建桌面快捷方式的文件路径；请输入相对路径，以子安装目录 --program_folder 开头；留空则不创建快捷方式";
+const HELP_ST_PROGRAMS: &str = "欲创建桌面快捷方式的文件路径；请输入相对路径，以子安装目录 --program_folder 开头；留空则不创建快捷方式";
 const HELP_SN: &str = "桌面快捷方式的名称；留空则和目标文件名称一致";
 const HELP_PS: &str = "后处理脚本路径；可为 .cmd 或 .ps1；请输入相对路径 (相对于 --zip_file 所在目录，建议以 . 开头)；留空则表示没有后续脚本";
 const HELP_PF_TOP: &str =
@@ -40,8 +39,7 @@ const HELP_O: &str = "输出文件保存路径；留空则在当前工作路径�
 
 const ABOUT_RAW_CONFIG: &str = "结合参数生成简易安装脚本 Setup.ps1";
 const ABOUT_PROPS: &str = "根据 Props 预设结合参数生成简易安装脚本 Setup.ps1；此模式下父安装目录固定为 %LocalAppData%\\Props 且将加入 %Path%，若已经加入则忽略";
-const ABOUT_PROGRAMS: &str =
-    "根据 Programs 预设结合参数生成简易安装脚本 Setup.ps1；此模式下父安装目录固定为 %LocalAppData%\\Programs";
+const ABOUT_PROGRAMS: &str = "根据 Programs 预设结合参数生成简易安装脚本 Setup.ps1；此模式下父安装目录固定为 %LocalAppData%\\Programs";
 const ABOUT_PROGRAMS_NOTOP: &str = "根据 ProgramsNotop 预设结合参数生成简易安装脚本 Setup.ps1，所谓 Notop 针对的就是最外层没有一个单独的文件夹的压缩包；此模式下父安装目录固定为 %LocalAppData%\\Programs";
 const ABOUT_GAMES: &str = "根据 Games 预设结合参数生成简易安装脚本 Setup.ps1；此模式下父安装目录固定为 %LocalAppData%\\Programs\\Games";
 
@@ -100,9 +98,9 @@ pub fn dispatch(argv: &[String]) -> Result<(), Error> {
         "programs" => programs(&program, rest, &args),
         "programs-notop" => programs_notop(&program, rest, &args),
         "games" => games(&program, rest, &args),
-        other => Err(Error::Usage(format!(
-            "没有 {other} 这个子命令！运行 {program} --help 查看帮助"
-        ))),
+        other => {
+            Err(Error::Usage(format!("没有 {other} 这个子命令！运行 {program} --help 查看帮助")))
+        }
     }
 }
 
@@ -123,16 +121,14 @@ fn raw_config(program: &str, args: &[String], argv: &[String]) -> Result<(), Err
         return Ok(());
     };
     let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let install_parent_dir =
         normalize_param("--install_parent_dir", &value_of(&values, "-ipd"), '/', '\\')?;
     let rename_dir = normalize_param("--rename_dir", &value_of(&values, "-rd"), '/', '\\')?;
     let path_sub_dir = normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
     let shortcut_target =
         normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name =
-        normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
+    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
     let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
     let skip_check = normalize_param("--skip_check", &value_of(&values, "-sc"), '/', '\\')?;
     let output_file = values.get("-O").cloned().unwrap_or_default();
@@ -172,8 +168,7 @@ fn props(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
         return Ok(());
     };
     let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
     preset_flow(
         argv,
@@ -206,15 +201,12 @@ fn programs(program: &str, args: &[String], argv: &[String]) -> Result<(), Error
         return Ok(());
     };
     let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let program_folder =
-        normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
+    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
     let path_sub_dir = normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
     let shortcut_target =
         normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name =
-        normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
+    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
     let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
     preset_flow(
         argv,
@@ -248,16 +240,13 @@ fn programs_notop(program: &str, args: &[String], argv: &[String]) -> Result<(),
         return Ok(());
     };
     let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let program_folder =
-        normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
+    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
     let mut path_sub_dir =
         normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
     let mut shortcut_target =
         normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name =
-        normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
+    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
     let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
     if !path_sub_dir.is_empty() {
         let stripped = strip_folder_prefix(&path_sub_dir, &program_folder);
@@ -308,14 +297,11 @@ fn games(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
         return Ok(());
     };
     let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let program_folder =
-        normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
+    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
     let shortcut_target =
         normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name =
-        normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
+    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
     let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
     preset_flow(
         argv,
@@ -654,8 +640,9 @@ mod tests {
 
     #[test]
     fn forbidden_character_is_reported_before_glob() {
-        let error = dispatch(&to_vec(&["prog", "programs", "-zf", ".\\*.7z", "-uzp", "#", "-pf", "X"]))
-            .unwrap_err();
+        let error =
+            dispatch(&to_vec(&["prog", "programs", "-zf", ".\\*.7z", "-uzp", "#", "-pf", "X"]))
+                .unwrap_err();
         assert_eq!(error.exit_code(), 1);
         assert!(error.to_string().contains("请用 # 代替 *"), "{error}");
     }
@@ -664,7 +651,14 @@ mod tests {
     fn cmd_special_characters_pass_validation() {
         // 只校验到"找不到压缩包"这一步，说明字符校验已经放过
         let error = dispatch(&to_vec(&[
-            "prog", "programs", "-zf", ".\\no-such.7z", "-uzp", "#", "-pf", "MAME Plus! (x) & y",
+            "prog",
+            "programs",
+            "-zf",
+            ".\\no-such.7z",
+            "-uzp",
+            "#",
+            "-pf",
+            "MAME Plus! (x) & y",
         ]))
         .unwrap_err();
         assert!(error.to_string().contains("找不到任何文件"), "{error}");
