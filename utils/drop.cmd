@@ -15,7 +15,7 @@ PUSHD "dist"
 
 :: Core part: 用本工具给自己生成安装脚本
 7ZA a -t7z -mx5 "Setup.7z" "*"
-"..\target\release\%ProjectName%.exe" programs-notop -zf ".\Setup.7z" -uzp "#" -pf "%ProjectName%" -psd "%ProjectName%"
+"..\target\release\%ProjectName%.exe" programs-notop -zf ".\Setup.7z" -uzp "*" -pf "%ProjectName%" -psd "%ProjectName%"
 IF ERRORLEVEL 1 GOTO GenFailed
 POPD
 MOVE "dist\Setup.7z" "%UserProfile%\Desktop\%ProjectName%"

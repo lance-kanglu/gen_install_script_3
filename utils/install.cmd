@@ -3,6 +3,7 @@ PUSHD "%~dp0"
 ECHO Invoking 'build.cmd' . . .
 CALL ".\build.cmd"
 
+POPD
 ECHO.
 ECHO Invoking 'drop.cmd' . . .
 CALL ".\drop.cmd"
