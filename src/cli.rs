@@ -6,25 +6,26 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::analyze::{Shape, analyze_zip};
+use crate::analyze::analyze_zip;
 use crate::console;
 use crate::errors::Error;
 use crate::glob::glob;
 use crate::normalize::{normalize_param, normalize_wildcard_param, strip_folder_prefix};
-use crate::script::{PROGRAM_NAME, ScriptParams, version, write_script};
+use crate::script::{PROGRAM_NAME, ScriptParams, launcher_path, version, write_script};
 
 const DESCRIPTION: &str = "简易安装脚本生成工具，使用 raw-config 子命令直接指定各个参数，使用其他子命令调用预设；\
 输入环境变量时，请使用 : 代替 % 防止展开；--zip_file 与 --unzip_pattern 可直接使用 * 与 ? 通配符，\
-其余参数不允许；生成 Setup.ps1 的同时会在同目录生成同名的 Setup.cmd 启动层";
+其余参数不允许；--zip_file 的通配符须唯一匹配到一个文件；生成 Setup.ps1 的同时会在同目录生成同名的 \
+Setup.cmd 启动层";
 
-const HELP_ZF: &str = "要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 . 开头)，可以使用 * 与 ? 通配符进行匹配";
+const HELP_ZF: &str = "要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 . 开头)，可以使用 * 与 ? 通配符进行匹配；通配符须唯一匹配到一个文件，同时匹配到多个会报错";
 const HELP_UZP: &str = "要解压的具体文件；可以使用 * 与 ? 通配符进行匹配";
 const HELP_UZP_TOP: &str =
     "要解压的具体文件；可以使用 * 与 ? 通配符进行匹配；此模式下要求解压后必须为一个单独文件夹";
 const HELP_UZP_NOTOP: &str =
     "要解压的具体文件；可以使用 * 与 ? 通配符进行匹配；此模式下要求解压后不能为一个单独文件夹";
 const HELP_IPD: &str = "父安装目录；也就是压缩包的解压目录";
-const HELP_RD: &str = "子安装目录；请输入一个文件夹名；只在解压出一个单独文件夹时，才会生效，实际操作是将那个单独文件夹重命名为这里指定的名称";
+const HELP_RD: &str = "子安装目录；请输入一个文件夹名；只在解压出一个单独文件夹时，才会生效 (此时必填，想保留原名就填原名)，实际操作是将那个单独文件夹重命名为这里指定的名称";
 const HELP_PSD: &str = "欲加入 %Path% 的目录路径；请输入相对路径，不要以 . 开头 (相对于父安装目录 --install_parent_dir)；留空则不添加环境变量；如果要添加的路径就是父安装目录，请输入 .";
 const HELP_PSD_PROGRAMS: &str = "欲加入 %Path% 的目录路径；请输入相对路径，以子安装目录 --program_folder 开头；留空则不添加环境变量";
 const HELP_ST: &str = "欲创建桌面快捷方式的文件路径；请输入相对路径，不要以 . 开头 (相对于父安装目录 --install_parent_dir)；留空则不创建快捷方式";
@@ -121,44 +122,8 @@ fn raw_config(program: &str, args: &[String], argv: &[String]) -> Result<(), Err
     let Some(values) = parse_options(program, "raw-config", ABOUT_RAW_CONFIG, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let install_parent_dir =
-        normalize_param("--install_parent_dir", &value_of(&values, "-ipd"), '/', '\\')?;
-    let rename_dir = normalize_param("--rename_dir", &value_of(&values, "-rd"), '/', '\\')?;
-    let path_sub_dir = normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
-    let shortcut_target =
-        normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
-    let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
-    let skip_check = normalize_param("--skip_check", &value_of(&values, "-sc"), '/', '\\')?;
-    let output_file = values.get("-O").cloned().unwrap_or_default();
-    let output_file = if output_file.is_empty() { DEFAULT_OUTPUT.to_string() } else { output_file };
-
-    let resolved = first_match(&zip_file)?;
-    let shape = analyze_zip(&resolved, &unzip_pattern)?;
-    if !shape.matched {
-        return Err(Error::User(
-            "指定的 --unzip_pattern 有误，在压缩包中匹配不到任何文件！".to_string(),
-        ));
-    }
-    // 内嵌的仍是原参数 (含通配符)，由安装时的 Get-ExistingPath 解析
-    generate(
-        argv,
-        program,
-        &zip_file,
-        &unzip_pattern,
-        &install_parent_dir,
-        &path_sub_dir,
-        &shortcut_target,
-        &shortcut_name,
-        &post_script,
-        &rename_dir,
-        &skip_check,
-        &shape,
-        &output_file,
-    )
+    let plan = normalize_plan(&values)?;
+    run(argv, program, plan, ShapeRule::Any, &output_of(&values))
 }
 
 fn props(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
@@ -170,25 +135,11 @@ fn props(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
     let Some(values) = parse_options(program, "props", ABOUT_PROPS, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
-    preset_flow(
-        argv,
-        program,
-        &zip_file,
-        &unzip_pattern,
-        "%LocalAppData%\\Props",
-        false,
-        ".",
-        "",
-        "",
-        &post_script,
-        "",
-        "1",
-        None,
-    )
+    let mut plan = normalize_plan(&values)?;
+    plan.install_parent_dir = "%LocalAppData%\\Props".to_string();
+    plan.path_sub_dir = ".".to_string();
+    plan.skip_check = "1".to_string();
+    run(argv, program, plan, ShapeRule::Multi, DEFAULT_OUTPUT)
 }
 
 fn programs(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
@@ -204,30 +155,10 @@ fn programs(program: &str, args: &[String], argv: &[String]) -> Result<(), Error
     let Some(values) = parse_options(program, "programs", ABOUT_PROGRAMS, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
-    let path_sub_dir = normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
-    let shortcut_target =
-        normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
-    let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
-    preset_flow(
-        argv,
-        program,
-        &zip_file,
-        &unzip_pattern,
-        "%LocalAppData%\\Programs",
-        true,
-        &path_sub_dir,
-        &shortcut_target,
-        &shortcut_name,
-        &post_script,
-        &program_folder,
-        "",
-        None,
-    )
+    let mut plan = normalize_plan(&values)?;
+    plan.install_parent_dir = "%LocalAppData%\\Programs".to_string();
+    plan.rename_dir = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
+    run(argv, program, plan, ShapeRule::Single, DEFAULT_OUTPUT)
 }
 
 fn programs_notop(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
@@ -244,50 +175,30 @@ fn programs_notop(program: &str, args: &[String], argv: &[String]) -> Result<(),
     else {
         return Ok(());
     };
-    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let mut plan = normalize_plan(&values)?;
     let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
-    let mut path_sub_dir =
-        normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
-    let mut shortcut_target =
-        normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
-    let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
-    if !path_sub_dir.is_empty() {
-        let stripped = strip_folder_prefix(&path_sub_dir, &program_folder);
-        if stripped == path_sub_dir {
+    // 此预设装到 %LocalAppData%\Programs\<子目录> 下：以 --program_folder 开头的相对路径
+    // 要剥掉前缀，还原成相对于真正父安装目录的写法
+    if !plan.path_sub_dir.is_empty() {
+        let stripped = strip_folder_prefix(&plan.path_sub_dir, &program_folder);
+        if stripped == plan.path_sub_dir {
             return Err(Error::User(format!(
                 "指定的 --path_sub_dir 有误，必须以 {program_folder}\\ 开头 (相对于父安装目录 %LocalAppData%\\Programs)！"
             )));
         }
-        path_sub_dir = if stripped.is_empty() { ".".to_string() } else { stripped };
+        plan.path_sub_dir = if stripped.is_empty() { ".".to_string() } else { stripped };
     }
-    if !shortcut_target.is_empty() {
-        let stripped = strip_folder_prefix(&shortcut_target, &program_folder);
-        if stripped == shortcut_target {
+    if !plan.shortcut_target.is_empty() {
+        let stripped = strip_folder_prefix(&plan.shortcut_target, &program_folder);
+        if stripped == plan.shortcut_target {
             return Err(Error::User(format!(
                 "指定的 --shortcut_target 有误，必须以 {program_folder}\\ 开头 (相对于父安装目录 %LocalAppData%\\Programs)！"
             )));
         }
-        shortcut_target = stripped;
+        plan.shortcut_target = stripped;
     }
-    let install_parent_dir = format!("%LocalAppData%\\Programs\\{program_folder}");
-    preset_flow(
-        argv,
-        program,
-        &zip_file,
-        &unzip_pattern,
-        &install_parent_dir,
-        false,
-        &path_sub_dir,
-        &shortcut_target,
-        &shortcut_name,
-        &post_script,
-        "",
-        "",
-        None,
-    )
+    plan.install_parent_dir = format!("%LocalAppData%\\Programs\\{program_folder}");
+    run(argv, program, plan, ShapeRule::Multi, DEFAULT_OUTPUT)
 }
 
 fn games(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
@@ -302,129 +213,140 @@ fn games(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
     let Some(values) = parse_options(program, "games", ABOUT_GAMES, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern =
-        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
-    let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
-    let shortcut_target =
-        normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
-    let shortcut_name = normalize_param("--shortcut_name", &value_of(&values, "-sn"), '/', '\\')?;
-    let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
-    preset_flow(
-        argv,
-        program,
-        &zip_file,
-        &unzip_pattern,
-        "%LocalAppData%\\Programs\\Games",
-        true,
-        "",
-        &shortcut_target,
-        &shortcut_name,
-        &post_script,
-        &program_folder,
-        "",
-        None,
-    )
+    let mut plan = normalize_plan(&values)?;
+    plan.install_parent_dir = "%LocalAppData%\\Programs\\Games".to_string();
+    plan.rename_dir = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
+    run(argv, program, plan, ShapeRule::Single, DEFAULT_OUTPUT)
 }
 
-/// 展开 `--zip_file` 的通配符并取最后一个匹配；匹配不到即报错。
-fn first_match(zip_file: &str) -> Result<String, Error> {
-    let matches = glob(zip_file);
-    matches
-        .into_iter()
-        .next_back()
-        .ok_or_else(|| Error::User("指定的 --zip_file 有误，找不到任何文件！".to_string()))
+/// 一个子命令解析出的全部脚本参数；空串表示未启用。
+struct Plan {
+    zip_file: String,
+    unzip_pattern: String,
+    install_parent_dir: String,
+    rename_dir: String,
+    path_sub_dir: String,
+    shortcut_target: String,
+    shortcut_name: String,
+    post_script: String,
+    skip_check: String,
 }
 
-/// 各预设的公共流程；参数必须已经过 `normalize_param` 规范化。
-#[allow(clippy::too_many_arguments)]
-fn preset_flow(
+/// 解压形态约束：`ShapeRule::Any` 不限，其余两种按预设要求检查。
+enum ShapeRule {
+    Any,
+    Single,
+    Multi,
+}
+
+/// 规范化一个子命令解析出的值。
+///
+/// 各字段的规范化规则与子命令无关 (哪些键缺失就跳过)，因此一次处理全部字段；
+/// `-pf` 这类预设专用选项不在其中，由各预设自行规范化。
+fn normalize_plan(values: &HashMap<&'static str, String>) -> Result<Plan, Error> {
+    Ok(Plan {
+        zip_file: normalize_wildcard_param("--zip_file", &value_of(values, "-zf"), '/', '\\')?,
+        unzip_pattern: normalize_wildcard_param(
+            "--unzip_pattern",
+            &value_of(values, "-uzp"),
+            '\\',
+            '/',
+        )?,
+        install_parent_dir: normalize_param(
+            "--install_parent_dir",
+            &value_of(values, "-ipd"),
+            '/',
+            '\\',
+        )?,
+        rename_dir: normalize_param("--rename_dir", &value_of(values, "-rd"), '/', '\\')?,
+        path_sub_dir: normalize_param("--path_sub_dir", &value_of(values, "-psd"), '/', '\\')?,
+        shortcut_target: normalize_param("--shortcut_target", &value_of(values, "-st"), '/', '\\')?,
+        shortcut_name: normalize_param("--shortcut_name", &value_of(values, "-sn"), '/', '\\')?,
+        post_script: normalize_param("--post_script", &value_of(values, "-ps"), '/', '\\')?,
+        skip_check: normalize_param("--skip_check", &value_of(values, "-sc"), '/', '\\')?,
+    })
+}
+
+/// 展开 `--zip_file` 的通配符；必须匹配到唯一一个文件才返回。
+///
+/// 生成期与安装期 (生成物里的 `Get-ExistingPath`) 用同一规则：脚本安装的就是生成时
+/// 分析过的那个压缩包。匹配到多个说明通配符太宽，报错让用户收紧。
+fn resolve_unique_zip(zip_file: &str) -> Result<String, Error> {
+    let mut matches = glob(zip_file);
+    match matches.len() {
+        0 => Err(Error::User("指定的 --zip_file 有误，找不到任何文件！".to_string())),
+        1 => Ok(matches.remove(0)),
+        _ => Err(Error::User(format!(
+            "指定的 --zip_file 有误，同时匹配到多个文件：{}！请收紧通配符，使其只匹配到唯一一个文件",
+            matches.join("、")
+        ))),
+    }
+}
+
+/// 公共流程：解析压缩包 → 形态分析 → 形态约束 → 写出脚本。
+fn run(
     argv: &[String],
     program: &str,
-    zip_file: &str,
-    unzip_pattern: &str,
-    install_parent_dir: &str,
-    expects_single_top: bool,
-    path_sub_dir: &str,
-    shortcut_target: &str,
-    shortcut_name: &str,
-    post_script: &str,
-    rename_dir: &str,
-    skip_check: &str,
-    output_path: Option<&str>,
+    plan: Plan,
+    rule: ShapeRule,
+    output_path: &str,
 ) -> Result<(), Error> {
-    let resolved = first_match(zip_file)?;
-    let shape = analyze_zip(&resolved, unzip_pattern)?;
+    // 先校验输出路径：失败时不白跑形态分析，也绝不写出半套产物
+    launcher_path(output_path)?;
+    let resolved = resolve_unique_zip(&plan.zip_file)?;
+    let shape = analyze_zip(&resolved, &plan.unzip_pattern)?;
     if !shape.matched {
         return Err(Error::User(
             "指定的 --unzip_pattern 有误，在压缩包中匹配不到任何文件！".to_string(),
         ));
     }
-    if expects_single_top && !shape.is_single {
+    match rule {
+        ShapeRule::Single if !shape.is_single => {
+            return Err(Error::User(
+                "结合 --zip_file 和 --unzip_pattern 来看，解压后不是只会生成一个文件夹，这不符合本预设的要求！"
+                    .to_string(),
+            ));
+        }
+        ShapeRule::Multi if shape.is_single => {
+            return Err(Error::User(
+                "结合 --zip_file 和 --unzip_pattern 来看，解压后只会生成一个文件夹，这不符合本预设的要求！"
+                    .to_string(),
+            ));
+        }
+        _ => {}
+    }
+    // 单顶层文件夹时脚本必然要重命名那个目录，没有名字就别生成注定中止的脚本
+    if shape.is_single && plan.rename_dir.is_empty() {
         return Err(Error::User(
-            "结合 --zip_file 和 --unzip_pattern 来看，解压后不是只会生成一个文件夹，这不符合本预设的要求！"
+            "结合 --zip_file 和 --unzip_pattern 来看，解压后只会生成一个文件夹，必须提供 --rename_dir！若要保留原名，请把它设为那个文件夹的名字"
                 .to_string(),
         ));
     }
-    if !expects_single_top && shape.is_single {
-        return Err(Error::User(
-            "结合 --zip_file 和 --unzip_pattern 来看，解压后只会生成一个文件夹，这不符合本预设的要求！"
-                .to_string(),
-        ));
-    }
-    // 内嵌的仍是原参数 (含通配符)，由安装时的 Get-ExistingPath 解析
-    generate(
-        argv,
-        program,
-        zip_file,
-        unzip_pattern,
-        install_parent_dir,
-        path_sub_dir,
-        shortcut_target,
-        shortcut_name,
-        post_script,
-        rename_dir,
-        skip_check,
-        &shape,
-        output_path.unwrap_or(DEFAULT_OUTPUT),
-    )
-}
-
-/// 组装参数并写出脚本。
-#[allow(clippy::too_many_arguments)]
-fn generate(
-    argv: &[String],
-    program: &str,
-    zip_file: &str,
-    unzip_pattern: &str,
-    install_parent_dir: &str,
-    path_sub_dir: &str,
-    shortcut_target: &str,
-    shortcut_name: &str,
-    post_script: &str,
-    rename_dir: &str,
-    skip_check: &str,
-    shape: &Shape,
-    output_path: &str,
-) -> Result<(), Error> {
     let params = ScriptParams {
-        zip_file,
-        unzip_pattern,
-        install_parent_dir,
-        path_sub_dir,
-        shortcut_target,
-        shortcut_name,
-        post_script,
-        rename_dir,
-        skip_check,
+        zip_file: &plan.zip_file,
+        unzip_pattern: &plan.unzip_pattern,
+        install_parent_dir: &plan.install_parent_dir,
+        path_sub_dir: &plan.path_sub_dir,
+        shortcut_target: &plan.shortcut_target,
+        shortcut_name: &plan.shortcut_name,
+        post_script: &plan.post_script,
+        rename_dir: &plan.rename_dir,
+        skip_check: &plan.skip_check,
         is_single: shape.is_single,
         top_level_folder: &shape.top,
     };
+    // 内嵌的仍是原参数 (含通配符)，由安装时的 Get-ExistingPath 唯一解析
     write_script(&params, argv, program, output_path)
 }
 
 fn value_of(values: &HashMap<&'static str, String>, key: &str) -> String {
     values.get(key).cloned().unwrap_or_default()
+}
+
+/// `-O` 原样取用 (不参与路径规范化)，缺省为 [`DEFAULT_OUTPUT`]。
+fn output_of(values: &HashMap<&'static str, String>) -> String {
+    let output = values.get("-O").cloned().unwrap_or_default();
+    if output.is_empty() { DEFAULT_OUTPUT.to_string() } else { output }
 }
 
 /// 展示与回显时去掉 `.exe` 后缀，`Gen-InstallScript3 --help` 比带后缀更干净。

@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use gen_install_script_3::{script, sevenzip};
+
 /// 编译产物的绝对路径，由 Cargo 注入。
 fn exe() -> &'static str {
     env!("CARGO_BIN_EXE_Gen-InstallScript3")
@@ -16,52 +18,9 @@ fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// 测试侧的解压程序解析，与 `src/sevenzip.rs` 的逻辑一致：先找 Path 里的 `7za.exe`，
-/// 其次注册表里完整版 7-Zip 的 `7z.exe`。
+/// 测试侧的解压程序解析直接用产品代码 (`src/sevenzip.rs`)，不写第二遍。
 fn find_tool() -> Option<String> {
-    let probe =
-        Command::new("7za.exe").arg("i").stdout(Stdio::null()).stderr(Stdio::null()).status();
-    if probe.is_ok() {
-        return Some("7za.exe".to_string());
-    }
-    registry_7z_exe()
-}
-
-/// 从注册表安装信息解析完整版 7-Zip 的 `7z.exe`；找不到返回 `None`。
-fn registry_7z_exe() -> Option<String> {
-    for key in [r"HKCU\Software\7-Zip", r"HKLM\SOFTWARE\7-Zip"] {
-        let Ok(output) = Command::new("reg.exe")
-            .args(["query", key, "/v", "Path"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .output()
-        else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&output.stdout);
-        // 名字须完整匹配 (后面跟空白)，以免把 Path64 误认成 Path
-        let Some(line) = text.lines().find(|line| {
-            let trimmed = line.trim();
-            match trimmed.strip_prefix("Path") {
-                Some(rest) => rest.starts_with(char::is_whitespace) && rest.contains("REG_SZ"),
-                None => false,
-            }
-        }) else {
-            continue;
-        };
-        let value = line.split("REG_SZ").nth(1).unwrap_or("").trim();
-        if value.is_empty() {
-            continue;
-        }
-        let exe = format!("{}\\7z.exe", value.trim_end_matches('\\'));
-        if Path::new(&exe).is_file() {
-            return Some(exe);
-        }
-    }
-    None
+    sevenzip::resolve().ok()
 }
 
 fn has_tool() -> bool {
@@ -157,7 +116,9 @@ fn version_is_printed() {
     let output = run(&["--version"], &manifest_dir());
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("压缩包简易安装脚本生成工具 v3.2"), "{text}");
+    // 版本号由 Cargo.toml 派生，断言不再另写一份常量
+    let expected = format!("压缩包简易安装脚本生成工具 {}", script::version());
+    assert!(text.contains(&expected), "{text}");
 }
 
 #[test]
@@ -228,6 +189,79 @@ fn wildcard_zip_file_is_matched_directly() {
     let script = std::fs::read_to_string(dir.join("Setup.ps1")).unwrap();
     assert!(script.contains(r"$ZipFile = '.\Test*.7z'"), "通配符应原样内嵌：\n{script}");
     assert!(script.contains(r"$UnzipPattern = '*'"), "通配符应原样内嵌：\n{script}");
+}
+
+/// 通配符同时匹配到多个压缩包时生成期直接报错，绝不静默挑一个。
+#[test]
+fn multiple_zip_matches_are_rejected() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let dir = TempDir::new("multi-zip");
+    build_archive(&dir.path);
+    std::fs::copy(dir.join("TestApp.7z"), dir.join("TestB.7z")).unwrap();
+    let output =
+        run(&["programs", "-zf", ".\\Test*.7z", "-uzp", "*", "-pf", "Test App"], &dir.path);
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("同时匹配到多个文件"), "{text}");
+    assert!(!dir.join("Setup.ps1").exists(), "校验失败时不应写出产物");
+}
+
+/// 安装期与生成期同一规则：目录里多出一个同匹配的文件就中止，绝不换装别的压缩包。
+#[test]
+fn install_fails_when_wildcard_becomes_ambiguous() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let dir = TempDir::new("install-ambig");
+    build_archive(&dir.path);
+    let install_dir = std::env::temp_dir().join(format!("gis3-ambig-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\Test*.7z",
+            "-uzp",
+            "*",
+            "-ipd",
+            &ipd,
+            "-rd",
+            "Test App",
+            "-sc",
+            "1",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    std::fs::copy(dir.join("TestApp.7z"), dir.join("TestB.7z")).unwrap();
+    let (stdout, code) = launch_installer(&dir, "");
+    assert_eq!(code, Some(1), "多匹配应中止安装：\n{stdout}");
+    assert!(stdout.contains("同时匹配到多个文件"), "{stdout}");
+    assert!(!install_dir.exists(), "中止前不应动安装目录");
+}
+
+/// 解压后是单顶层文件夹时，raw-config 必须提供 --rename_dir：生成期报错，不产出注定中止的脚本。
+#[test]
+fn single_top_folder_requires_rename_dir() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let dir = TempDir::new("need-rd");
+    build_archive(&dir.path);
+    let output = run(
+        &["raw-config", "-zf", ".\\TestApp.7z", "-uzp", "*", "-ipd", ":TEMP:\\gis3-need-rd"],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(text.contains("--rename_dir"), "{text}");
+    assert!(!dir.join("Setup.ps1").exists(), "不应写出注定中止的脚本");
 }
 
 #[test]
@@ -305,7 +339,7 @@ fn launcher_survives_single_quotes_in_the_path() {
 /// 以只含 powershell.exe 所在目录的 PATH 拉起安装，脚本只能靠注册表找到解压程序。
 #[test]
 fn generated_script_falls_back_to_registry_7z() {
-    if registry_7z_exe().is_none() {
+    if sevenzip::registry_7z_exe().is_none() {
         eprintln!("跳过：注册表里没有完整版 7-Zip");
         return;
     }
@@ -398,6 +432,25 @@ fn delete_prompt_defaults_to_no() {
     assert_eq!(code, Some(1), "默认回答应中止安装：\n{stdout}");
     assert!(stdout.contains("中止"), "没有中止提示：\n{stdout}");
     assert!(target.join("sentinel.txt").is_file(), "默认回答竟然删除了目录");
+    let _ = std::fs::remove_dir_all(&install_dir);
+}
+
+/// 拒绝删除后不再询问下一处目录：两处待删目录也只弹一次确认。
+#[test]
+fn delete_prompt_is_asked_once() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let (dir, install_dir, target) = prepare_install_with_existing_dir("delonce");
+    let renamed = install_dir.join("Test App");
+    std::fs::create_dir_all(&renamed).unwrap();
+    std::fs::write(renamed.join("sentinel.txt"), b"keep me").unwrap();
+    let (stdout, code) = launch_installer(&dir, "\r\n");
+    assert_eq!(code, Some(1), "默认回答应中止安装：\n{stdout}");
+    assert_eq!(stdout.matches("确定删除？").count(), 1, "拒绝后不应再询问第二处目录：\n{stdout}");
+    assert!(target.join("sentinel.txt").is_file(), "默认回答竟然删除了目录");
+    assert!(renamed.join("sentinel.txt").is_file(), "默认回答竟然删除了目录");
     let _ = std::fs::remove_dir_all(&install_dir);
 }
 
