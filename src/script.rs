@@ -18,9 +18,18 @@
 
 use crate::errors::Error;
 
-/// 生成工具的展示名与版本号。
+/// 生成工具的展示名。
 pub const PROGRAM_NAME: &str = "压缩包简易安装脚本生成工具";
-pub const VERSION: &str = "v3.1";
+
+/// 展示版本号：由 `Cargo.toml` 派生 (单一来源)，末位为 0 时省略 (3.2.0 → v3.2、3.0.0 →
+/// v3)，与 README 的版本写法一致；不再单独维护一份字符串，避免两处漂移。
+pub fn version() -> String {
+    let mut parts: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').collect();
+    while parts.len() > 1 && parts.last() == Some(&"0") {
+        parts.pop();
+    }
+    format!("v{}", parts.join("."))
+}
 
 /// 生成 `Setup.ps1` 所需的全部参数。
 pub struct ScriptParams<'a> {
@@ -361,7 +370,7 @@ pub fn build_script(params: &ScriptParams, argv: &[String], program: &str) -> St
         program = format!("\"{}\"", program.replace('"', "\"\""));
     }
     let values: [(&str, String); 13] = [
-        ("GENERATOR", format!("{PROGRAM_NAME} {VERSION}")),
+        ("GENERATOR", format!("{PROGRAM_NAME} {}", version())),
         ("COMMAND", format!("{program} {}", quote_args(argv))),
         ("ZIP_FILE", literal(params.zip_file)),
         ("UNZIP_PATTERN", literal(params.unzip_pattern)),
@@ -424,7 +433,10 @@ pub fn launcher_path(output_path: &str) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LAUNCHER, ScriptParams, build_script, launcher_path, literal, quote_args};
+    use super::{
+        LAUNCHER, PROGRAM_NAME, ScriptParams, build_script, launcher_path, literal, quote_args,
+        version,
+    };
 
     pub(crate) fn sample<'a>() -> ScriptParams<'a> {
         ScriptParams {
@@ -457,7 +469,7 @@ mod tests {
         assert!(text.contains("$ZipFile = '.\\MayeNano-*.zip'"));
         assert!(text.contains("$MultiFiles = $false"));
         assert!(text.contains("$SkipCheck = $false"));
-        assert!(text.contains("# 本脚本由 压缩包简易安装脚本生成工具 v3.1 生成！"));
+        assert!(text.contains(&format!("# 本脚本由 {PROGRAM_NAME} {} 生成！", version())));
         assert!(!text.contains('\u{ff08}'), "正文里不允许出现全角圆括号");
     }
 

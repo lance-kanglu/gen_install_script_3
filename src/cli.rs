@@ -11,7 +11,7 @@ use crate::console;
 use crate::errors::Error;
 use crate::glob::glob;
 use crate::normalize::{normalize_param, normalize_wildcard_param, strip_folder_prefix};
-use crate::script::{PROGRAM_NAME, ScriptParams, VERSION, write_script};
+use crate::script::{PROGRAM_NAME, ScriptParams, version, write_script};
 
 const DESCRIPTION: &str = "简易安装脚本生成工具，使用 raw-config 子命令直接指定各个参数，使用其他子命令调用预设；\
 输入环境变量时，请使用 : 代替 % 防止展开；--zip_file 与 --unzip_pattern 可直接使用 * 与 ? 通配符，\
@@ -91,7 +91,7 @@ pub fn dispatch(argv: &[String]) -> Result<(), Error> {
             Ok(())
         }
         "-v" | "--version" => {
-            console::println(&format!("{PROGRAM_NAME} {VERSION}"));
+            console::println(&format!("{PROGRAM_NAME} {}", version()));
             Ok(())
         }
         "raw-config" => raw_config(&program, rest, &args),

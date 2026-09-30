@@ -157,7 +157,7 @@ fn version_is_printed() {
     let output = run(&["--version"], &manifest_dir());
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("压缩包简易安装脚本生成工具 v3.1"), "{text}");
+    assert!(text.contains("压缩包简易安装脚本生成工具 v3.2"), "{text}");
 }
 
 #[test]
