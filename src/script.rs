@@ -198,9 +198,19 @@ foreach ($name in @('7za.exe', '7za')) {
     $found = @(Get-Command -Name $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($found.Count -gt 0) { $SevenZip = $found[0].Source; break }
 }
+# 完整版 7-Zip 的 7z.exe 通常不在 Path 里：从注册表安装信息解析，优先级排在 7za.exe 之后
 if ([string]::IsNullOrEmpty($SevenZip)) {
-    Fail-And-Exit '没有找到 7za.exe 这个外部程序！'
+    foreach ($key in 'HKCU:\Software\7-Zip', 'HKLM:\SOFTWARE\7-Zip', 'HKLM:\SOFTWARE\WOW6432Node\7-Zip') {
+        $dir = (Get-ItemProperty -Path $key -Name Path -ErrorAction SilentlyContinue).Path
+        if ([string]::IsNullOrEmpty($dir)) { continue }
+        $candidate = Join-Path $dir '7z.exe'
+        if (Test-Path -LiteralPath $candidate) { $SevenZip = $candidate; break }
+    }
 }
+if ([string]::IsNullOrEmpty($SevenZip)) {
+    Fail-And-Exit '没有找到 7za.exe 这个外部程序，注册表里也没有完整版 7-Zip 的 7z.exe！'
+}
+Write-Host "解压程序：$SevenZip"
 
 $UnzipPattern = @@UNZIP_PATTERN@@
 $listing = @(& $SevenZip l -sccUTF-8 -ba $ZipFile "-i!$UnzipPattern" 2>$null)
@@ -286,7 +296,7 @@ if ($answer -eq 'n') { Stop-Script }
 $null = New-Item -ItemType Directory -Path $InstallParentDir -Force -ErrorAction SilentlyContinue
 & $SevenZip x -sccUTF-8 -y "-o$InstallParentDir" $ZipFile "-i!$UnzipPattern"
 if ($LASTEXITCODE -ne 0) {
-    Fail-And-Exit "解压失败！7za.exe 的退出码为 $LASTEXITCODE"
+    Fail-And-Exit "解压失败！$SevenZip 的退出码为 $LASTEXITCODE"
 }
 if (-not $MultiFiles) {
     if ("$InstallParentDir\$TopLevelFolder" -ne "$InstallParentDir\$RenamedDir") {

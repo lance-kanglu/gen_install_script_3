@@ -1,8 +1,10 @@
-//! 压缩包形态分析：调用 7za.exe 列出条目，判定解压后是否只生成一个文件夹。
+//! 压缩包形态分析：调用解压程序 (`7za.exe`，或从注册表解析出的完整版 7-Zip `7z.exe`)
+//! 列出条目，判定解压后是否只生成一个文件夹。
 
 use std::process::Command;
 
 use crate::errors::Error;
+use crate::sevenzip;
 
 /// 压缩包形态分析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +23,7 @@ impl Shape {
     }
 }
 
-/// 用 7za.exe 分析压缩包。
+/// 分析压缩包；解压程序由 [`sevenzip::resolve`] 解析。
 ///
 /// 所谓"只有一个文件夹"，指解压出的所有条目都位于唯一的顶层文件夹下，且顶层不允许混有
 /// 散文件。
@@ -29,16 +31,14 @@ pub fn analyze_zip(zip_file: &str, unzip_pattern: &str) -> Result<Shape, Error> 
     if unzip_pattern.is_empty() {
         return Ok(Shape::unmatched());
     }
-    let output = Command::new("7za.exe")
+    let seven_zip = sevenzip::resolve()?;
+    let output = Command::new(&seven_zip)
         .args(["l", "-sccUTF-8", "-slt", "-ba", zip_file, &format!("-i!{unzip_pattern}")])
         .output();
     let output = match output {
         Ok(output) => output,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::MissingTool("未找到 7za.exe 这个外部程序. . .".to_string()));
-        }
         Err(err) => {
-            return Err(Error::User(format!("调用 7za.exe 失败！以下为错误详情：\n{err}")));
+            return Err(Error::User(format!("调用解压程序失败！以下为错误详情：\n{err}")));
         }
     };
     if !output.status.success() {

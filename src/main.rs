@@ -7,6 +7,7 @@ mod errors;
 mod glob;
 mod normalize;
 mod script;
+mod sevenzip;
 mod validate;
 
 fn main() {

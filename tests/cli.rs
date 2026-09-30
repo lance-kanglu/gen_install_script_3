@@ -1,7 +1,8 @@
 //! 端到端测试：真的调用编译产物生成 `Setup.ps1`，并与 `tests/golden` 下的参照逐字节比对。
 //!
-//! 生成参照需要 `7za.exe`；缺失时相关用例跳过 (打印一行提示)，其余用例照常运行。
-//! 参照有预期变更时用 `UPDATE_GOLDEN=1 cargo test` 重写。
+//! 生成参照需要解压程序 (Path 里的 `7za.exe`，或注册表里完整版 7-Zip 的 `7z.exe`)；缺失时
+//! 相关用例跳过 (打印一行提示)，其余用例照常运行。参照有预期变更时用
+//! `UPDATE_GOLDEN=1 cargo test` 重写。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,8 +16,56 @@ fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn has_7za() -> bool {
-    Command::new("7za.exe").arg("i").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok()
+/// 测试侧的解压程序解析，与 `src/sevenzip.rs` 的逻辑一致：先找 Path 里的 `7za.exe`，
+/// 其次注册表里完整版 7-Zip 的 `7z.exe`。
+fn find_tool() -> Option<String> {
+    let probe =
+        Command::new("7za.exe").arg("i").stdout(Stdio::null()).stderr(Stdio::null()).status();
+    if probe.is_ok() {
+        return Some("7za.exe".to_string());
+    }
+    registry_7z_exe()
+}
+
+/// 从注册表安装信息解析完整版 7-Zip 的 `7z.exe`；找不到返回 `None`。
+fn registry_7z_exe() -> Option<String> {
+    for key in [r"HKCU\Software\7-Zip", r"HKLM\SOFTWARE\7-Zip"] {
+        let Ok(output) = Command::new("reg.exe")
+            .args(["query", key, "/v", "Path"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        // 名字须完整匹配 (后面跟空白)，以免把 Path64 误认成 Path
+        let Some(line) = text.lines().find(|line| {
+            let trimmed = line.trim();
+            match trimmed.strip_prefix("Path") {
+                Some(rest) => rest.starts_with(char::is_whitespace) && rest.contains("REG_SZ"),
+                None => false,
+            }
+        }) else {
+            continue;
+        };
+        let value = line.split("REG_SZ").nth(1).unwrap_or("").trim();
+        if value.is_empty() {
+            continue;
+        }
+        let exe = format!("{}\\7z.exe", value.trim_end_matches('\\'));
+        if Path::new(&exe).is_file() {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+fn has_tool() -> bool {
+    find_tool().is_some()
 }
 
 struct TempDir {
@@ -48,12 +97,13 @@ impl Drop for TempDir {
 
 /// 造一个固定内容的压缩包：顶层只有一个文件夹 `TestApp`。
 fn build_archive(dir: &Path) -> PathBuf {
+    let tool = find_tool().expect("测试需要 7za.exe，或装有完整版 7-Zip");
     let source = dir.join("src");
     std::fs::create_dir_all(source.join("TestApp").join("sub")).unwrap();
     std::fs::write(source.join("TestApp").join("a.exe"), b"x").unwrap();
     std::fs::write(source.join("TestApp").join("sub").join("b.txt"), b"y").unwrap();
     let archive = dir.join("TestApp.7z");
-    let status = Command::new("7za.exe")
+    let status = Command::new(&tool)
         .args(["a", "-t7z"])
         .arg(&archive)
         .arg("TestApp")
@@ -61,8 +111,8 @@ fn build_archive(dir: &Path) -> PathBuf {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .expect("调用 7za.exe 失败");
-    assert!(status.success(), "7za.exe 打包失败");
+        .expect("调用解压程序失败");
+    assert!(status.success(), "打包测试压缩包失败");
     archive
 }
 
@@ -137,8 +187,8 @@ fn forbidden_character_exits_one() {
 
 #[test]
 fn cmd_special_characters_are_now_accepted() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("special");
@@ -160,8 +210,8 @@ fn cmd_special_characters_are_now_accepted() {
 
 #[test]
 fn launcher_is_written_alongside_the_script() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("launcher");
@@ -183,8 +233,8 @@ fn launcher_is_written_alongside_the_script() {
 /// 不交给 PowerShell 的脚本解析器，所以 `'` 无需转义。
 #[test]
 fn launcher_survives_single_quotes_in_the_path() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("quote-it's here");
@@ -229,10 +279,62 @@ fn launcher_survives_single_quotes_in_the_path() {
     let _ = std::fs::remove_dir_all(&install_dir);
 }
 
+/// Path 里没有 7za.exe 时，生成的脚本应从注册表解析完整版 7-Zip 的 7z.exe：
+/// 以只含 powershell.exe 所在目录的 PATH 拉起安装，脚本只能靠注册表找到解压程序。
+#[test]
+fn generated_script_falls_back_to_registry_7z() {
+    if registry_7z_exe().is_none() {
+        eprintln!("跳过：注册表里没有完整版 7-Zip");
+        return;
+    }
+    let dir = TempDir::new("reg7z");
+    build_archive(&dir.path);
+    let install_dir = std::env::temp_dir().join(format!("gis3-reg7z-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
+
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\TestApp.7z",
+            "-uzp",
+            "#",
+            "-ipd",
+            &ipd,
+            "-rd",
+            "Test App",
+            "-sc",
+            "1",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+
+    // 剥掉 Path 里的 7za.exe：子进程只保留 powershell.exe 所在目录
+    let system_root = std::env::var_os("SystemRoot").expect("缺少 SystemRoot 环境变量");
+    let powershell_dir = Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0");
+    let answer = dir.join("answer.txt");
+    std::fs::write(&answer, "y\r\n").unwrap();
+    let result = Command::new("cmd.exe")
+        .arg("/c")
+        .arg(dir.join("Setup.cmd"))
+        .current_dir(std::env::temp_dir())
+        .env("PATH", &powershell_dir)
+        .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
+        .output()
+        .expect("无法启动 cmd.exe");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(0), "注册表回退安装失败：\n{stdout}");
+    assert!(stdout.contains("解压程序："), "没有回显解压程序：\n{stdout}");
+    assert!(install_dir.join("Test App").join("a.exe").is_file(), "注册表回退没有解压出文件");
+    let _ = std::fs::remove_dir_all(&install_dir);
+}
+
 #[test]
 fn output_file_without_ps1_extension_is_rejected() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("bad-output");
@@ -260,8 +362,8 @@ fn output_file_without_ps1_extension_is_rejected() {
 
 #[test]
 fn golden_programs_preset() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("golden-programs");
@@ -290,8 +392,8 @@ fn golden_programs_preset() {
 
 #[test]
 fn golden_raw_config_with_special_characters() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("golden-raw");
@@ -327,8 +429,8 @@ fn golden_raw_config_with_special_characters() {
 
 #[test]
 fn generated_script_is_valid_powershell() {
-    if !has_7za() {
-        eprintln!("跳过：未找到 7za.exe");
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
         return;
     }
     let dir = TempDir::new("syntax");
