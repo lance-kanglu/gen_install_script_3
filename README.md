@@ -66,8 +66,8 @@ cargo test
 
 | 参数 | 是否必填 | 说明 |
 | --- | :-: | --- |
-| `-zf, --zip_file` | 必填 | 要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 `.` 开头)，可以使用 `#` 这个通配符进行匹配；命中多个时取最后一个 |
-| `-uzp, --unzip_pattern` | 必填 | 要解压的具体文件；可以使用 `#` 这个通配符进行匹配；决定形态判定 |
+| `-zf, --zip_file` | 必填 | 要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 `.` 开头)，可以直接使用 `*` 与 `?` 通配符进行匹配；命中多个时取最后一个 |
+| `-uzp, --unzip_pattern` | 必填 | 要解压的具体文件；可以直接使用 `*` 与 `?` 通配符进行匹配；决定形态判定 |
 | `-ipd, --install_parent_dir` | 必填 | 父安装目录；也就是压缩包的解压目录 (仅 raw-config) |
 | `-pf, --program_folder` | 必填 | 子安装目录；请输入一个文件夹名 (programs / programs-notop / games) |
 | `-rd, --rename_dir` | 可选 | 子安装目录；只在解压出一个单独文件夹时生效，实际操作是把那个单独文件夹重命名为这里指定的名称 (仅 raw-config) |
@@ -83,22 +83,22 @@ cargo test
 
 ```bash
 # Programs 预设：压缩包解压后必须是单独的一个文件夹，重命名为 NirCmd 并把 NirCmd 目录加入 Path
-Gen-InstallScript3 programs -zf ".\Setup.7z" -uzp "#" -pf "NirCmd" -psd "NirCmd"
+Gen-InstallScript3 programs -zf ".\Setup.7z" -uzp "*" -pf "NirCmd" -psd "NirCmd"
 
 # Programs 预设 + 桌面快捷方式：-st 以 -pf 开头
-Gen-InstallScript3 programs -zf ".\MayeNano-#.zip" -uzp "MayeNano-#/#" -pf "Maye Nano" -st "Maye Nano/Maye Nano.exe" -sn "Maye"
+Gen-InstallScript3 programs -zf ".\MayeNano-*.zip" -uzp "MayeNano-*/*" -pf "Maye Nano" -st "Maye Nano/Maye Nano.exe" -sn "Maye"
 
 # 多卷 7z：-zf 指向第一卷
-Gen-InstallScript3 programs -zf ".\MayeNano-#.7z.001" -uzp "#" -pf "Maye Nano"
+Gen-InstallScript3 programs -zf ".\MayeNano-*.7z.001" -uzp "*" -pf "Maye Nano"
 
 # ProgramsNotop 预设：dist 内容直接打包，PATH 加安装目录下的 bin
-Gen-InstallScript3 programs-notop -zf ".\OpenCC-#.zip" -uzp "#" -pf "OpenCC" -psd "OpenCC/bin"
+Gen-InstallScript3 programs-notop -zf ".\OpenCC-*.zip" -uzp "*" -pf "OpenCC" -psd "OpenCC/bin"
 
 # raw-config 直接指定各参数，并输出到指定文件
 Gen-InstallScript3 raw-config -zf ".\qres.zip" -uzp "#.exe" -ipd ":LocalAppData:\Props" -psd "." -sc "1" -O ".\Setup.ps1"
 ```
 
-> **注意：** 输入环境变量时，请使用 `:` 代替 `%` 防止展开；输入通配符时，请使用 `#` 代替 `*` 防止展开。参数值直接含有 `%`、`*`、`?`、`"` 或为绝对路径时会直接报错，请改用占位符与相对路径。
+> **注意：** 输入环境变量时，请使用 `:` 代替 `%` 防止展开；`--zip_file` 与 `--unzip_pattern` 可直接使用 `*` 与 `?` 通配符。其余参数值直接含有 `*`、`?`、`%`、`"` 或为绝对路径时会直接报错，请改用相对路径。
 
 ### 生成的 Setup.ps1 做了什么
 
@@ -154,7 +154,7 @@ Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
 | 安装逻辑所在 | 全部在 `.cmd` 里 | 全部在 `.ps1` 里，`.cmd` 只是启动层 |
 | 双击运行 | 直接运行 | 双击 `Setup.cmd`，由它带 `-ExecutionPolicy Bypass` 拉起 `.ps1` |
 | 安装包路径含 `'` | 不适用 | 启动层用 `-File "路径"`，`'` 无需转义 |
-| 参数值里禁止的字符 | `!` `"` `&` `\|` `^` `<` `>` `(` `)` | 只剩 `%` `*` `?` `"` 与回车换行 |
+| 参数值里禁止的字符 | `!` `"` `&` `\|` `^` `<` `>` `(` `)` | 只剩 `%` `"` 与回车换行 (`*` `?` 仅 `--zip_file`、`--unzip_pattern` 可用) |
 | 压缩包顶层文件夹名 | 同样受禁字符表约束，含 `!` 的包无法生成 | 不再校验，单引号字面量里一切原样 |
 | 转义方式 | 拒绝字符 | PowerShell 单引号字面量，`'` 转义成 `''` |
 | 创建快捷方式 | 生成临时 VBS 并调用 `cscript` | 直接调 `WScript.Shell` COM 对象 |
@@ -168,7 +168,7 @@ Setup.cmd + Setup.ps1   ->  %~dpn0.ps1 指向 Setup.ps1
 
 - **双击 `Setup.ps1` 提示「running scripts is disabled on this system」**：PowerShell 执行策略拦下了 `.ps1`。**双击同目录的 `Setup.cmd`** 即可，它已带 `-ExecutionPolicy Bypass`；也可以自己敲 `powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1`。
 - **为什么不再拦截 `!` `&` `(` `)`**：生成的脚本是 `.ps1`，参数值一律以单引号字符串字面量内嵌，这批字符在单引号里都是普通字符。CMD 时代必须拒绝它们，是因为 `SETLOCAL ENABLEDELAYEDEXPANSION` 会吞掉 `!`、未加引号的 `ECHO` / `CALL` 会把 `&` `|` `<` `>` `(` `)` 重新解释成命令分隔与重定向。
-- **哪些字符仍然不能用**：`%` 请写成 `:`、`*` 请写成 `#`、`?` 不支持、`"` 与回车换行一律拒绝。`?` 与 `"` 在 Windows 文件名里本就不合法，回车换行会打断脚本的行结构。
+- **哪些字符仍然不能用**：`%` 请写成 `:`；`*` 与 `?` 仅 `--zip_file` 与 `--unzip_pattern` 可作通配符，其余参数一律拒绝 (它们在 Windows 文件名里本就不合法)；`"` 与回车换行一律拒绝，回车换行会打断脚本的行结构。
 - **安装包放在含半角单引号 ` ' ` 的目录里**：没问题。启动层用 `-File "%~dpn0.ps1"` 定位脚本，路径不经过 PowerShell 的脚本解析器，`'`、`[`、`&`、`(`、`)` 都能正常处理 (见「启动层 Setup.cmd」一节)。
 - **压缩包必须与 `Setup.ps1` 同目录**；解压程序须可用 (`7za.exe` 在 `Path` 中，或装有完整版 7-Zip)；打包分发时两个脚本与压缩包一起移动。
 - **`7za.exe` 找不到**：生成时报 `未找到 7za.exe 这个外部程序，注册表里也没有完整版 7-Zip 的 7z.exe. . .` 退出 `2`，安装时报 `没有找到 7za.exe 这个外部程序，注册表里也没有完整版 7-Zip 的 7z.exe！` 中止。请把 `7za.exe` 放进 `Path`，或安装完整版 7-Zip (无需进 `Path`，会从注册表解析其 `7z.exe`)。

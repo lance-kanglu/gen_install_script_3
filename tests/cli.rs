@@ -179,10 +179,12 @@ fn unknown_command_exits_two() {
 
 #[test]
 fn forbidden_character_exits_one() {
-    let output = run(&["programs", "-zf", ".\\*.7z", "-uzp", "#", "-pf", "X"], &manifest_dir());
+    // 通配符只允许 --zip_file / --unzip_pattern；-pf 里的 * 与 ? 照旧拒绝
+    let output =
+        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "*", "-pf", "a*b"], &manifest_dir());
     assert_eq!(output.status.code(), Some(1));
     let text = String::from_utf8_lossy(&output.stderr);
-    assert!(text.contains("请用 # 代替 *"), "{text}");
+    assert!(text.contains("是通配符，只能用于 --zip_file 与 --unzip_pattern"), "{text}");
 }
 
 #[test]
@@ -194,18 +196,38 @@ fn cmd_special_characters_are_now_accepted() {
     let dir = TempDir::new("special");
     build_archive(&dir.path);
     let output = run(
-        &["programs", "-zf", ".\\TestApp.7z", "-uzp", "#", "-pf", "MAME Plus! (x) & y $ 'z"],
+        &["programs", "-zf", ".\\TestApp.7z", "-uzp", "*", "-pf", "MAME Plus! (x) & y $ 'z #"],
         &dir.path,
     );
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     let script = std::fs::read_to_string(dir.join("Setup.ps1")).unwrap();
-    // 值原样保留，只有单引号被转义
+    // 值原样保留 (含字面量 #)，只有单引号被转义
     assert!(script.contains("$ShortcutName"), "生成脚本结构异常");
-    assert!(script.contains(r"$RenamedDir = 'MAME Plus! (x) & y $ ''z'"), "特殊字符没有被正确转义");
+    assert!(
+        script.contains(r"$RenamedDir = 'MAME Plus! (x) & y $ ''z #'"),
+        "特殊字符没有被正确转义"
+    );
     assert!(!script.contains('（'), "生成脚本里不允许出现全角圆括号");
     assert!(!script.contains("#Requires"), "不再写 #Requires 守卫");
     // 文件带 UTF-8 BOM，这里先剥掉再看首行
     assert!(script.trim_start_matches('\u{feff}').starts_with("# 本脚本由 "), "第一行应是头部注释");
+}
+
+/// 通配符直接用 * 输入：-zf 带 * 也能匹配到压缩包，生成的脚本原样内嵌。
+#[test]
+fn wildcard_zip_file_is_matched_directly() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let dir = TempDir::new("wildcard");
+    build_archive(&dir.path);
+    let output =
+        run(&["programs", "-zf", ".\\Test*.7z", "-uzp", "*", "-pf", "Test App"], &dir.path);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let script = std::fs::read_to_string(dir.join("Setup.ps1")).unwrap();
+    assert!(script.contains(r"$ZipFile = '.\Test*.7z'"), "通配符应原样内嵌：\n{script}");
+    assert!(script.contains(r"$UnzipPattern = '*'"), "通配符应原样内嵌：\n{script}");
 }
 
 #[test]
@@ -217,7 +239,7 @@ fn launcher_is_written_alongside_the_script() {
     let dir = TempDir::new("launcher");
     build_archive(&dir.path);
     let output =
-        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "#", "-pf", "Test App"], &dir.path);
+        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "*", "-pf", "Test App"], &dir.path);
     assert_eq!(output.status.code(), Some(0));
 
     let bytes = std::fs::read(dir.join("Setup.cmd")).expect("未生成 Setup.cmd 启动层");
@@ -249,7 +271,7 @@ fn launcher_survives_single_quotes_in_the_path() {
             "-zf",
             ".\\TestApp.7z",
             "-uzp",
-            "#",
+            "*",
             "-ipd",
             &ipd,
             "-rd",
@@ -299,7 +321,7 @@ fn generated_script_falls_back_to_registry_7z() {
             "-zf",
             ".\\TestApp.7z",
             "-uzp",
-            "#",
+            "*",
             "-ipd",
             &ipd,
             "-rd",
@@ -343,7 +365,7 @@ fn prepare_install_with_existing_dir(tag: &str) -> (TempDir, PathBuf, PathBuf) {
     std::fs::write(target.join("sentinel.txt"), b"keep me").unwrap();
     let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
     let output = run(
-        &["raw-config", "-zf", ".\\TestApp.7z", "-uzp", "#", "-ipd", &ipd, "-rd", "Test App"],
+        &["raw-config", "-zf", ".\\TestApp.7z", "-uzp", "*", "-ipd", &ipd, "-rd", "Test App"],
         &dir.path,
     );
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
@@ -409,7 +431,7 @@ fn output_file_without_ps1_extension_is_rejected() {
             "-zf",
             ".\\TestApp.7z",
             "-uzp",
-            "#",
+            "*",
             "-ipd",
             ":TEMP:\\x",
             "-O",
@@ -438,7 +460,7 @@ fn golden_programs_preset() {
             "-zf",
             ".\\TestApp.7z",
             "-uzp",
-            "#",
+            "*",
             "-pf",
             "Test App",
             "-psd",
@@ -468,7 +490,7 @@ fn golden_raw_config_with_special_characters() {
             "-zf",
             ".\\TestApp.7z",
             "-uzp",
-            "#",
+            "*",
             "-ipd",
             ":TEMP:\\gis3-raw-test",
             "-rd",
@@ -500,7 +522,7 @@ fn generated_script_is_valid_powershell() {
     let dir = TempDir::new("syntax");
     build_archive(&dir.path);
     let output =
-        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "#", "-pf", "Test App"], &dir.path);
+        run(&["programs", "-zf", ".\\TestApp.7z", "-uzp", "*", "-pf", "Test App"], &dir.path);
     assert_eq!(output.status.code(), Some(0));
 
     let script = dir.join("Setup.ps1");

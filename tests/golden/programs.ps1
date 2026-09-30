@@ -1,6 +1,6 @@
 ﻿# 本脚本由 压缩包简易安装脚本生成工具 v3.1 生成！
 # 完整生成命令 (可直接再次运行)：
-# Gen-InstallScript3 programs -zf ".\TestApp.7z" -uzp "#" -pf "Test App" -psd "Test App" -st "Test App/a.exe" -sn "Test"
+# Gen-InstallScript3 programs -zf ".\TestApp.7z" -uzp "*" -pf "Test App" -psd "Test App" -st "Test App/a.exe" -sn "Test"
 # --------------------------------
 
 $ErrorActionPreference = 'Continue'

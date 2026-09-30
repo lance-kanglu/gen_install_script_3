@@ -10,19 +10,19 @@ use crate::analyze::{Shape, analyze_zip};
 use crate::console;
 use crate::errors::Error;
 use crate::glob::glob;
-use crate::normalize::{normalize_param, strip_folder_prefix};
+use crate::normalize::{normalize_param, normalize_wildcard_param, strip_folder_prefix};
 use crate::script::{PROGRAM_NAME, ScriptParams, VERSION, write_script};
 
 const DESCRIPTION: &str = "简易安装脚本生成工具，使用 raw-config 子命令直接指定各个参数，使用其他子命令调用预设；\
-输入环境变量时，请使用 : 代替 % 防止展开，输入通配符时，请使用 # 代替 * 防止展开；\
-生成 Setup.ps1 的同时会在同目录生成同名的 Setup.cmd 启动层";
+输入环境变量时，请使用 : 代替 % 防止展开；--zip_file 与 --unzip_pattern 可直接使用 * 与 ? 通配符，\
+其余参数不允许；生成 Setup.ps1 的同时会在同目录生成同名的 Setup.cmd 启动层";
 
-const HELP_ZF: &str = "要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 . 开头)，可以使用 # 这个通配符进行匹配";
-const HELP_UZP: &str = "要解压的具体文件；可以使用 # 这个通配符进行匹配";
+const HELP_ZF: &str = "要解压的压缩包；请输入相对路径 (相对于当前工作路径，建议以 . 开头)，可以使用 * 与 ? 通配符进行匹配";
+const HELP_UZP: &str = "要解压的具体文件；可以使用 * 与 ? 通配符进行匹配";
 const HELP_UZP_TOP: &str =
-    "要解压的具体文件；可以使用 # 这个通配符进行匹配；此模式下要求解压后必须为一个单独文件夹";
+    "要解压的具体文件；可以使用 * 与 ? 通配符进行匹配；此模式下要求解压后必须为一个单独文件夹";
 const HELP_UZP_NOTOP: &str =
-    "要解压的具体文件；可以使用 # 这个通配符进行匹配；此模式下要求解压后不能为一个单独文件夹";
+    "要解压的具体文件；可以使用 * 与 ? 通配符进行匹配；此模式下要求解压后不能为一个单独文件夹";
 const HELP_IPD: &str = "父安装目录；也就是压缩包的解压目录";
 const HELP_RD: &str = "子安装目录；请输入一个文件夹名；只在解压出一个单独文件夹时，才会生效，实际操作是将那个单独文件夹重命名为这里指定的名称";
 const HELP_PSD: &str = "欲加入 %Path% 的目录路径；请输入相对路径，不要以 . 开头 (相对于父安装目录 --install_parent_dir)；留空则不添加环境变量；如果要添加的路径就是父安装目录，请输入 .";
@@ -121,8 +121,9 @@ fn raw_config(program: &str, args: &[String], argv: &[String]) -> Result<(), Err
     let Some(values) = parse_options(program, "raw-config", ABOUT_RAW_CONFIG, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
+    let unzip_pattern =
+        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let install_parent_dir =
         normalize_param("--install_parent_dir", &value_of(&values, "-ipd"), '/', '\\')?;
     let rename_dir = normalize_param("--rename_dir", &value_of(&values, "-rd"), '/', '\\')?;
@@ -142,7 +143,7 @@ fn raw_config(program: &str, args: &[String], argv: &[String]) -> Result<(), Err
             "指定的 --unzip_pattern 有误，在压缩包中匹配不到任何文件！".to_string(),
         ));
     }
-    // 内嵌的仍是原参数 (保留 # 还原出来的通配符)，由安装时的 Get-ExistingPath 解析
+    // 内嵌的仍是原参数 (含通配符)，由安装时的 Get-ExistingPath 解析
     generate(
         argv,
         program,
@@ -169,8 +170,9 @@ fn props(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
     let Some(values) = parse_options(program, "props", ABOUT_PROPS, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
+    let unzip_pattern =
+        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let post_script = normalize_param("--post_script", &value_of(&values, "-ps"), '/', '\\')?;
     preset_flow(
         argv,
@@ -202,8 +204,9 @@ fn programs(program: &str, args: &[String], argv: &[String]) -> Result<(), Error
     let Some(values) = parse_options(program, "programs", ABOUT_PROGRAMS, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
+    let unzip_pattern =
+        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
     let path_sub_dir = normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
     let shortcut_target =
@@ -241,8 +244,9 @@ fn programs_notop(program: &str, args: &[String], argv: &[String]) -> Result<(),
     else {
         return Ok(());
     };
-    let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
+    let unzip_pattern =
+        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
     let mut path_sub_dir =
         normalize_param("--path_sub_dir", &value_of(&values, "-psd"), '/', '\\')?;
@@ -298,8 +302,9 @@ fn games(program: &str, args: &[String], argv: &[String]) -> Result<(), Error> {
     let Some(values) = parse_options(program, "games", ABOUT_GAMES, args, SPECS)? else {
         return Ok(());
     };
-    let zip_file = normalize_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
-    let unzip_pattern = normalize_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
+    let zip_file = normalize_wildcard_param("--zip_file", &value_of(&values, "-zf"), '/', '\\')?;
+    let unzip_pattern =
+        normalize_wildcard_param("--unzip_pattern", &value_of(&values, "-uzp"), '\\', '/')?;
     let program_folder = normalize_param("--program_folder", &value_of(&values, "-pf"), '/', '\\')?;
     let shortcut_target =
         normalize_param("--shortcut_target", &value_of(&values, "-st"), '/', '\\')?;
@@ -367,7 +372,7 @@ fn preset_flow(
                 .to_string(),
         ));
     }
-    // 内嵌的仍是原参数 (保留 # 还原出来的通配符)，由安装时的 Get-ExistingPath 解析
+    // 内嵌的仍是原参数 (含通配符)，由安装时的 Get-ExistingPath 解析
     generate(
         argv,
         program,
@@ -643,11 +648,15 @@ mod tests {
 
     #[test]
     fn forbidden_character_is_reported_before_glob() {
+        // 通配符只允许出现在 --zip_file / --unzip_pattern，-pf 里照旧拒绝
         let error =
-            dispatch(&to_vec(&["prog", "programs", "-zf", ".\\*.7z", "-uzp", "#", "-pf", "X"]))
+            dispatch(&to_vec(&["prog", "programs", "-zf", ".\\*.7z", "-uzp", "*", "-pf", "*"]))
                 .unwrap_err();
         assert_eq!(error.exit_code(), 1);
-        assert!(error.to_string().contains("请用 # 代替 *"), "{error}");
+        assert!(
+            error.to_string().contains("是通配符，只能用于 --zip_file 与 --unzip_pattern"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -659,7 +668,7 @@ mod tests {
             "-zf",
             ".\\no-such.7z",
             "-uzp",
-            "#",
+            "*",
             "-pf",
             "MAME Plus! (x) & y",
         ]))
