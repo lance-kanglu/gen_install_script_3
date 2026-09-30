@@ -103,7 +103,7 @@ function Read-Answer {
     return (Read-Host)
 }
 
-# 把一个相对路径解析成真实存在的绝对路径；支持由 # 还原出来的 * 通配符，不存在则返回空串。
+# 把一个相对路径解析成真实存在的绝对路径；支持 * 与 ? 通配符 (须唯一匹配)，不存在则返回空串。
 function Get-ExistingPath {
     param([string]$Candidate)
     if ([string]::IsNullOrEmpty($Candidate)) { return '' }
@@ -115,13 +115,19 @@ function Get-ExistingPath {
         if (Test-Path -LiteralPath $full) { return $full }
         return ''
     }
-    $hit = @(Get-ChildItem -Path $full -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($hit.Count -gt 0) { return $hit[0].FullName }
+    $hits = @(Get-ChildItem -Path $full -ErrorAction SilentlyContinue | Sort-Object -Property FullName)
+    if ($hits.Count -eq 1) { return $hits[0].FullName }
+    if ($hits.Count -gt 1) {
+        $names = ($hits | ForEach-Object { $_.Name }) -join '、'
+        Fail-And-Exit "通配符 $Candidate 同时匹配到多个文件：$names！请删掉多余文件或改用更精确的通配符后重新运行"
+    }
     return ''
 }
 
 function Remove-TargetDir {
     param([string]$Dir)
+    # 上一处已拒绝删除：不再询问，直接跳过，最后由调用方中止安装
+    if ($script:MustExit) { return }
     if (-not (Test-Path -LiteralPath $Dir)) { return }
     Write-Host "目录 $Dir 已存在！将删除它！"
     # 默认不删除：只有明确回答 y (大小写均可) 才动手，直接回车或其他回答一律中止
@@ -226,9 +232,10 @@ if ([string]::IsNullOrEmpty($SevenZip)) {
 Write-Host "解压程序：$SevenZip"
 
 $UnzipPattern = @@UNZIP_PATTERN@@
-$listing = @(& $SevenZip l -sccUTF-8 -ba $ZipFile "-i!$UnzipPattern" 2>$null)
+# 与生成工具同源的判据：-slt -ba 只输出条目块，出现 Path = 字段即匹配到文件
+$listing = @(& $SevenZip l -sccUTF-8 -slt -ba $ZipFile "-i!$UnzipPattern" 2>$null)
 $patternMatched = $false
-foreach ($line in $listing) { if ("$line".Contains('-')) { $patternMatched = $true; break } }
+foreach ($line in $listing) { if ("$line".StartsWith('Path = ')) { $patternMatched = $true; break } }
 if (-not $patternMatched) {
     Fail-And-Exit "指定的 $UnzipPattern 这个解压模式无法匹配压缩档案 $ZipFile 里的任何文件！"
 }
@@ -336,6 +343,36 @@ fn literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// 单次扫描填充模板占位符：`@@KEY@@` 从 `values` 里取值替换。
+///
+/// 一遍扫完，替换进去的值不会再被当作占位符展开，参数值里就算含有 `@@RENAME_DIR@@`
+/// 这类字样也只是普通文本。模板里未登记的占位符原样保留，由测试抓漏。
+fn fill_template(template: &str, values: &[(&str, String)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("@@") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 2..];
+        let Some(end) = tail.find("@@") else {
+            out.push_str("@@");
+            rest = tail;
+            break;
+        };
+        let key = &tail[..end];
+        match values.iter().find(|(name, _)| *name == key) {
+            Some((_, value)) => out.push_str(value),
+            None => {
+                out.push_str("@@");
+                out.push_str(key);
+                out.push_str("@@");
+            }
+        }
+        rest = &tail[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn boolean(value: bool) -> String {
     if value { "$true".to_string() } else { "$false".to_string() }
 }
@@ -369,9 +406,11 @@ pub fn build_script(params: &ScriptParams, argv: &[String], program: &str) -> St
     if program.contains(' ') || program.contains('"') {
         program = format!("\"{}\"", program.replace('"', "\"\""));
     }
+    // 回显命令写在注释行里：换行会把注释后的内容顶成脚本代码，先压掉
+    let command = format!("{program} {}", quote_args(argv)).replace(['\r', '\n'], " ");
     let values: [(&str, String); 13] = [
         ("GENERATOR", format!("{PROGRAM_NAME} {}", version())),
-        ("COMMAND", format!("{program} {}", quote_args(argv))),
+        ("COMMAND", command),
         ("ZIP_FILE", literal(params.zip_file)),
         ("UNZIP_PATTERN", literal(params.unzip_pattern)),
         ("INSTALL_PARENT_DIR", literal(params.install_parent_dir)),
@@ -384,10 +423,7 @@ pub fn build_script(params: &ScriptParams, argv: &[String], program: &str) -> St
         ("MULTI_FILES", boolean(!params.is_single)),
         ("TOP_LEVEL_FOLDER", literal(params.top_level_folder)),
     ];
-    let mut text = TEMPLATE.to_string();
-    for (key, value) in values {
-        text = text.replace(&format!("@@{key}@@"), &value);
-    }
+    let text = fill_template(TEMPLATE, &values);
     let body = text.trim_end_matches(['\r', '\n']);
     let mut lines: Vec<String> =
         body.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_string()).collect();
@@ -434,8 +470,8 @@ pub fn launcher_path(output_path: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::{
-        LAUNCHER, PROGRAM_NAME, ScriptParams, build_script, launcher_path, literal, quote_args,
-        version,
+        LAUNCHER, PROGRAM_NAME, ScriptParams, build_script, fill_template, launcher_path, literal,
+        quote_args, version,
     };
 
     pub(crate) fn sample<'a>() -> ScriptParams<'a> {
@@ -471,6 +507,24 @@ mod tests {
         assert!(text.contains("$SkipCheck = $false"));
         assert!(text.contains(&format!("# 本脚本由 {PROGRAM_NAME} {} 生成！", version())));
         assert!(!text.contains('\u{ff08}'), "正文里不允许出现全角圆括号");
+    }
+
+    #[test]
+    fn placeholder_lookalikes_in_values_are_not_expanded() {
+        // 值里的 @@KEY@@ 只是普通文本：单次扫描不允许参数值注入占位符
+        let mut params = sample();
+        params.rename_dir = "@@RENAME_DIR@@";
+        params.zip_file = ".\\@@UNZIP_PATTERN@@.zip";
+        let text = build_script(&params, &["main.rs".to_string()], "Gen-InstallScript3");
+        assert!(text.contains("$RenamedDir = '@@RENAME_DIR@@'"), "{text}");
+        assert!(text.contains("$ZipFile = '.\\@@UNZIP_PATTERN@@.zip'"), "{text}");
+    }
+
+    #[test]
+    fn unknown_placeholders_are_left_for_the_tests_to_catch() {
+        assert_eq!(fill_template("a @@NOPE@@ b", &[("KEY", "v".to_string())]), "a @@NOPE@@ b");
+        assert_eq!(fill_template("@@KEY@@", &[("KEY", "v".to_string())]), "v");
+        assert_eq!(fill_template("x @@KEY", &[("KEY", "v".to_string())]), "x @@KEY");
     }
 
     #[test]

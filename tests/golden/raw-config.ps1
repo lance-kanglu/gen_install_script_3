@@ -42,7 +42,7 @@ function Read-Answer {
     return (Read-Host)
 }
 
-# 把一个相对路径解析成真实存在的绝对路径；支持由 # 还原出来的 * 通配符，不存在则返回空串。
+# 把一个相对路径解析成真实存在的绝对路径；支持 * 与 ? 通配符 (须唯一匹配)，不存在则返回空串。
 function Get-ExistingPath {
     param([string]$Candidate)
     if ([string]::IsNullOrEmpty($Candidate)) { return '' }
@@ -54,13 +54,19 @@ function Get-ExistingPath {
         if (Test-Path -LiteralPath $full) { return $full }
         return ''
     }
-    $hit = @(Get-ChildItem -Path $full -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($hit.Count -gt 0) { return $hit[0].FullName }
+    $hits = @(Get-ChildItem -Path $full -ErrorAction SilentlyContinue | Sort-Object -Property FullName)
+    if ($hits.Count -eq 1) { return $hits[0].FullName }
+    if ($hits.Count -gt 1) {
+        $names = ($hits | ForEach-Object { $_.Name }) -join '、'
+        Fail-And-Exit "通配符 $Candidate 同时匹配到多个文件：$names！请删掉多余文件或改用更精确的通配符后重新运行"
+    }
     return ''
 }
 
 function Remove-TargetDir {
     param([string]$Dir)
+    # 上一处已拒绝删除：不再询问，直接跳过，最后由调用方中止安装
+    if ($script:MustExit) { return }
     if (-not (Test-Path -LiteralPath $Dir)) { return }
     Write-Host "目录 $Dir 已存在！将删除它！"
     # 默认不删除：只有明确回答 y (大小写均可) 才动手，直接回车或其他回答一律中止
@@ -165,9 +171,10 @@ if ([string]::IsNullOrEmpty($SevenZip)) {
 Write-Host "解压程序：$SevenZip"
 
 $UnzipPattern = '*'
-$listing = @(& $SevenZip l -sccUTF-8 -ba $ZipFile "-i!$UnzipPattern" 2>$null)
+# 与生成工具同源的判据：-slt -ba 只输出条目块，出现 Path = 字段即匹配到文件
+$listing = @(& $SevenZip l -sccUTF-8 -slt -ba $ZipFile "-i!$UnzipPattern" 2>$null)
 $patternMatched = $false
-foreach ($line in $listing) { if ("$line".Contains('-')) { $patternMatched = $true; break } }
+foreach ($line in $listing) { if ("$line".StartsWith('Path = ')) { $patternMatched = $true; break } }
 if (-not $patternMatched) {
     Fail-And-Exit "指定的 $UnzipPattern 这个解压模式无法匹配压缩档案 $ZipFile 里的任何文件！"
 }

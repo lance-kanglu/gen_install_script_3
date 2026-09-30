@@ -110,12 +110,16 @@ fn write(stream: Stream, text: &str) {
     #[cfg(windows)]
     {
         let target = state(stream);
-        let text: Cow<'_, str> = if target.vt { Cow::Borrowed(&text) } else { strip_ansi(&text) };
         if target.is_console {
-            write_console(target.handle, &text);
+            // 不支持 VT 的控制台剥掉 ANSI，免得落出转义序列
+            let shown: Cow<'_, str> =
+                if target.vt { Cow::Borrowed(&text) } else { strip_ansi(&text) };
+            write_console(target.handle, &shown);
             return;
         }
     }
+    // 重定向到文件或管道：退回 UTF-8 字节流，同样剥掉 ANSI (消费者多是日志或后续处理)
+    let text = strip_ansi(&text);
     let bytes = text.as_bytes();
     let _ = match stream {
         Stream::Out => std::io::stdout().write_all(bytes),
