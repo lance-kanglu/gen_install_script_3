@@ -35,7 +35,7 @@ pub fn resolve() -> Result<String, Error> {
 }
 
 /// 从注册表安装信息解析完整版 7-Zip 的 `7z.exe`；解析不到或文件不存在则返回 `None`。
-fn registry_7z_exe() -> Option<String> {
+pub fn registry_7z_exe() -> Option<String> {
     for (key, view) in REGISTRY_SLOTS {
         let mut command = Command::new("reg.exe");
         command.args(["query", key, "/v", "Path"]);

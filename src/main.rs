@@ -1,14 +1,6 @@
 //! 压缩包简易安装脚本生成工具 (Rust 复刻版)：读取压缩包与安装参数，生成 `Setup.ps1`。
 
-mod analyze;
-mod cli;
-mod console;
-mod errors;
-mod glob;
-mod normalize;
-mod script;
-mod sevenzip;
-mod validate;
+use gen_install_script_3::{cli, console};
 
 fn main() {
     console::init();
