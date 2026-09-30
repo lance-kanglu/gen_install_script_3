@@ -134,13 +134,14 @@ fn raw_config(program: &str, args: &[String], argv: &[String]) -> Result<(), Err
     let output_file = values.get("-O").cloned().unwrap_or_default();
     let output_file = if output_file.is_empty() { DEFAULT_OUTPUT.to_string() } else { output_file };
 
-    let zip_file = first_match(&zip_file)?;
-    let shape = analyze_zip(&zip_file, &unzip_pattern)?;
+    let resolved = first_match(&zip_file)?;
+    let shape = analyze_zip(&resolved, &unzip_pattern)?;
     if !shape.matched {
         return Err(Error::User(
             "指定的 --unzip_pattern 有误，在压缩包中匹配不到任何文件！".to_string(),
         ));
     }
+    // 内嵌的仍是原参数 (保留 # 还原出来的通配符)，由安装时的 Get-ExistingPath 解析
     generate(
         argv,
         program,
@@ -346,8 +347,8 @@ fn preset_flow(
     skip_check: &str,
     output_path: Option<&str>,
 ) -> Result<(), Error> {
-    let zip_file = first_match(zip_file)?;
-    let shape = analyze_zip(&zip_file, unzip_pattern)?;
+    let resolved = first_match(zip_file)?;
+    let shape = analyze_zip(&resolved, unzip_pattern)?;
     if !shape.matched {
         return Err(Error::User(
             "指定的 --unzip_pattern 有误，在压缩包中匹配不到任何文件！".to_string(),
@@ -365,10 +366,11 @@ fn preset_flow(
                 .to_string(),
         ));
     }
+    // 内嵌的仍是原参数 (保留 # 还原出来的通配符)，由安装时的 Get-ExistingPath 解析
     generate(
         argv,
         program,
-        &zip_file,
+        zip_file,
         unzip_pattern,
         install_parent_dir,
         path_sub_dir,
