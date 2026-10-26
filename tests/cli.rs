@@ -245,6 +245,58 @@ fn install_fails_when_wildcard_becomes_ambiguous() {
     assert!(!install_dir.exists(), "中止前不应动安装目录");
 }
 
+/// 安装包放在带方括号的目录里 (整条路径的 [ ] 都是普通字符) 时，通配符也要能找到压缩包：
+/// PowerShell 的 -Path 会把 [ ] 当成字符集，脚本必须按字面量进入目录，再用 -Filter 匹配文件名。
+#[test]
+fn wildcard_zip_in_bracket_directories_installs() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let root = TempDir::new("bracket");
+    // 生成器与安装脚本都在带方括号的目录里工作，与真实资源目录 (如「[03] 兴趣」) 一致
+    let dir = root.path.join("[03] 兴趣").join("[远程与串流]");
+    std::fs::create_dir_all(&dir).unwrap();
+    build_archive(&dir);
+    std::fs::rename(dir.join("TestApp.7z"), dir.join("TestApp-5.5.1.7z")).unwrap();
+
+    let install_dir = std::env::temp_dir().join(format!("gis3-bracket-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\TestApp-*.7z",
+            "-uzp",
+            "*",
+            "-ipd",
+            &ipd,
+            "-rd",
+            "Test App",
+            "-sc",
+            "1",
+        ],
+        &dir,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let answer = dir.join("answer.txt");
+    std::fs::write(&answer, "").unwrap();
+    let result = Command::new("cmd.exe")
+        .arg("/c")
+        .arg(dir.join("Setup.cmd"))
+        .current_dir(std::env::temp_dir())
+        .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
+        .output()
+        .expect("无法启动 cmd.exe");
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert_eq!(result.status.code(), Some(0), "带方括号的目录下安装失败：\n{stdout}");
+    assert!(stdout.contains("压缩档案："), "脚本没有走到解压就中止了：\n{stdout}");
+    assert!(install_dir.join("Test App").join("a.exe").is_file(), "带方括号的目录下没有解压出文件");
+    let _ = std::fs::remove_dir_all(&install_dir);
+}
+
 /// 解压后是单顶层文件夹时，raw-config 必须提供 --rename_dir：生成期报错，不产出注定中止的脚本。
 #[test]
 fn single_top_folder_requires_rename_dir() {

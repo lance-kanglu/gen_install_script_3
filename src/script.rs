@@ -104,6 +104,7 @@ function Read-Answer {
 }
 
 # 把一个相对路径解析成真实存在的绝对路径；支持 * 与 ? 通配符 (须唯一匹配)，不存在则返回空串。
+# 除 * 与 ? 之外，路径里的 [ ] 等字符一律按字面量处理。
 function Get-ExistingPath {
     param([string]$Candidate)
     if ([string]::IsNullOrEmpty($Candidate)) { return '' }
@@ -115,7 +116,22 @@ function Get-ExistingPath {
         if (Test-Path -LiteralPath $full) { return $full }
         return ''
     }
-    $hits = @(Get-ChildItem -Path $full -ErrorAction SilentlyContinue | Sort-Object -Property FullName)
+    # PowerShell 的 -Path 会把路径里的 [ ] 当成字符集，而安装包常放在「[03] 兴趣」这类目录里，
+    # 整条路径便匹配不到任何东西；这里只有 * 与 ? 该当通配符，所以目录部分一律按字面量进入
+    # (-LiteralPath)，只有文件名部分当模式 (-Filter 的语义正好是只有 * 与 ? 是通配符、大小写
+    # 不敏感，名字里的 [ ] 也按字面量比较)。
+    $leaf = Split-Path -Leaf $full
+    $dir = Split-Path -Parent $full
+    if ($dir.Contains('*') -or $dir.Contains('?')) {
+        # 目录名里也带通配符 (如 .\某个*目录\*.zip)：先把目录展开成真实目录，再逐个按模式取文件
+        $dirPattern = $dir.Replace('[', '`[').Replace(']', '`]')
+        $matched = foreach ($item in @(Get-ChildItem -Path $dirPattern -Directory -ErrorAction SilentlyContinue)) {
+            Get-ChildItem -LiteralPath $item.FullName -Filter $leaf -ErrorAction SilentlyContinue
+        }
+    } else {
+        $matched = Get-ChildItem -LiteralPath $dir -Filter $leaf -ErrorAction SilentlyContinue
+    }
+    $hits = @($matched | Sort-Object -Property FullName)
     if ($hits.Count -eq 1) { return $hits[0].FullName }
     if ($hits.Count -gt 1) {
         $names = ($hits | ForEach-Object { $_.Name }) -join '、'
