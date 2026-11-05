@@ -79,6 +79,41 @@ function Get-ExistingPath {
     return ''
 }
 
+# 从解压程序的条目列表里推出「解压后唯一会出现的顶层文件夹名」，推不出来返回空串。
+# 判据与生成工具完全一致：条目路径按 \ 切分后取第一段，单段的目录也算顶层，
+# 单段的文件说明顶层混着散文件 (那种情况就不算单顶层文件夹)。
+# 这样换新版本的包 (顶层文件夹名常带着版本号) 时不必重新生成脚本，现场推导即可。
+function Get-TopLevelFolder {
+    param([string[]]$Listing)
+    $paths = New-Object System.Collections.Generic.List[string]
+    $dirs = New-Object System.Collections.Generic.List[bool]
+    foreach ($line in $Listing) {
+        $text = "$line"
+        if ($text.StartsWith('Path = ')) {
+            $paths.Add($text.Substring(7).Trim())
+            $dirs.Add($false)
+        } elseif ($text.StartsWith('Attributes = ') -and $paths.Count -gt 0) {
+            $dirs[$paths.Count - 1] = $text.Substring(13).Contains('D')
+        }
+    }
+    $tops = @()
+    $hasBareFile = $false
+    for ($i = 0; $i -lt $paths.Count; $i++) {
+        $parts = $paths[$i].Split('\')
+        if ($parts.Count -gt 1) {
+            # 压缩包不一定会存目录条目，靠子文件反推第一段
+            if ($tops -notcontains $parts[0]) { $tops += $parts[0] }
+        } elseif ($dirs[$i]) {
+            if ($tops -notcontains $paths[$i]) { $tops += $paths[$i] }
+        } else {
+            $hasBareFile = $true
+        }
+    }
+    # 名字比较放宽成大小写不敏感：Windows 文件名本就如此，-notcontains 的语义正好合意
+    if (($tops.Count -eq 1) -and (-not $hasBareFile)) { return $tops[0] }
+    return ''
+}
+
 function Remove-TargetDir {
     param([string]$Dir)
     # 上一处已拒绝删除：不再询问，直接跳过，最后由调用方中止安装
@@ -196,7 +231,12 @@ if (-not $patternMatched) {
 }
 Write-Host "解压模式：$UnzipPattern"
 $MultiFiles = $false
-$TopLevelFolder = 'TestApp'
+# 下面那个字面量是生成时探测到的顶层文件夹名，这里只作回退用：
+# 压缩包名与 -uzp 都可能带通配符 (为的是换新版本的包时不必重新生成脚本)，而新版本的
+# 顶层文件夹名常跟着版本号变，所以优先用上面刚拿到的条目列表现场推导。
+$TopLevelFolder = ''
+if (-not $MultiFiles) { $TopLevelFolder = Get-TopLevelFolder $listing }
+if ($TopLevelFolder -eq '') { $TopLevelFolder = 'TestApp' }
 
 # 检查安装路径情况：
 $InstallParentDir = [Environment]::ExpandEnvironmentVariables('%LocalAppData%\Programs')
@@ -275,8 +315,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 if (-not $MultiFiles) {
     if ("$InstallParentDir\$TopLevelFolder" -ne "$InstallParentDir\$RenamedDir") {
+        $SourceDir = Join-Path $InstallParentDir $TopLevelFolder
+        # 解压完却没有预期的顶层目录，说明包内结构与生成时不同，别把这种失败留给后面的步骤
+        if (-not (Test-Path -LiteralPath $SourceDir)) {
+            Fail-And-Exit "解压后没有出现预期的顶层文件夹 $TopLevelFolder！压缩包结构可能已经变化，请重新生成安装脚本"
+        }
         try {
-            Rename-Item -LiteralPath (Join-Path $InstallParentDir $TopLevelFolder) -NewName $RenamedDir -ErrorAction Stop
+            Rename-Item -LiteralPath $SourceDir -NewName $RenamedDir -ErrorAction Stop
         } catch {
             Write-Host "重命名目录失败：$($_.Exception.Message)"
         }

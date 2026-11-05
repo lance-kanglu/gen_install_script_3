@@ -56,16 +56,25 @@ impl Drop for TempDir {
 
 /// 造一个固定内容的压缩包：顶层只有一个文件夹 `TestApp`。
 fn build_archive(dir: &Path) -> PathBuf {
+    build_archive_with_top(dir, "TestApp", "TestApp.7z")
+}
+
+fn run(args: &[&str], cwd: &Path) -> std::process::Output {
+    Command::new(exe()).args(args).current_dir(cwd).output().expect("无法启动生成程序")
+}
+
+/// 造一个顶层文件夹名可定制的压缩包，用来模拟「软件更新后包内顶层文件夹名跟着版本号变」。
+fn build_archive_with_top(dir: &Path, top: &str, archive_name: &str) -> PathBuf {
     let tool = find_tool().expect("测试需要 7za.exe，或装有完整版 7-Zip");
-    let source = dir.join("src");
-    std::fs::create_dir_all(source.join("TestApp").join("sub")).unwrap();
-    std::fs::write(source.join("TestApp").join("a.exe"), b"x").unwrap();
-    std::fs::write(source.join("TestApp").join("sub").join("b.txt"), b"y").unwrap();
-    let archive = dir.join("TestApp.7z");
+    let source = dir.join(format!("src-{top}"));
+    std::fs::create_dir_all(source.join(top).join("sub")).unwrap();
+    std::fs::write(source.join(top).join("a.exe"), b"x").unwrap();
+    std::fs::write(source.join(top).join("sub").join("b.txt"), b"y").unwrap();
+    let archive = dir.join(archive_name);
     let status = Command::new(&tool)
         .args(["a", "-t7z"])
         .arg(&archive)
-        .arg("TestApp")
+        .arg(top)
         .current_dir(&source)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -73,10 +82,6 @@ fn build_archive(dir: &Path) -> PathBuf {
         .expect("调用解压程序失败");
     assert!(status.success(), "打包测试压缩包失败");
     archive
-}
-
-fn run(args: &[&str], cwd: &Path) -> std::process::Output {
-    Command::new(exe()).args(args).current_dir(cwd).output().expect("无法启动生成程序")
 }
 
 fn check_golden(name: &str, actual: &[u8]) {
@@ -283,17 +288,59 @@ fn wildcard_zip_in_bracket_directories_installs() {
 
     let answer = dir.join("answer.txt");
     std::fs::write(&answer, "").unwrap();
-    let result = Command::new("cmd.exe")
-        .arg("/c")
-        .arg(dir.join("Setup.cmd"))
+    let result = launcher_command(&dir.join("Setup.cmd"))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
         .output()
         .expect("无法启动 cmd.exe");
     let stdout = String::from_utf8_lossy(&result.stdout);
-    assert_eq!(result.status.code(), Some(0), "带方括号的目录下安装失败：\n{stdout}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(0), "带方括号的目录下安装失败：\n{stdout}\n{stderr}");
     assert!(stdout.contains("压缩档案："), "脚本没有走到解压就中止了：\n{stdout}");
     assert!(install_dir.join("Test App").join("a.exe").is_file(), "带方括号的目录下没有解压出文件");
+    let _ = std::fs::remove_dir_all(&install_dir);
+}
+
+/// 换新版本的包时不必重新生成脚本：顶层文件夹名在安装时从压缩包条目现场推导，
+/// 所以顶层文件夹从 TestApp 变成 TestApp-2.0 后，重命名照样落到 -rd 指定的目录上。
+#[test]
+fn new_archive_with_other_top_folder_needs_no_regeneration() {
+    if !has_tool() {
+        eprintln!("跳过：未找到可用的解压程序");
+        return;
+    }
+    let dir = TempDir::new("version-swap");
+    build_archive(&dir.path);
+    let install_dir = std::env::temp_dir().join(format!("gis3-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&install_dir);
+    let ipd = format!(":TEMP:\\{}", install_dir.file_name().unwrap().to_string_lossy());
+    let output = run(
+        &[
+            "raw-config",
+            "-zf",
+            ".\\TestApp*.7z",
+            "-uzp",
+            "*",
+            "-ipd",
+            &ipd,
+            "-rd",
+            "Test App",
+            "-sc",
+            "1",
+        ],
+        &dir.path,
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+
+    // 只换压缩包 (模拟软件更新)：删掉旧包，放入顶层文件夹名不同的新包，脚本一字不动
+    std::fs::remove_file(dir.join("TestApp.7z")).unwrap();
+    build_archive_with_top(&dir.path, "TestApp-2.0", "TestApp-2.0.7z");
+
+    let (stdout, code) = launch_installer(&dir, "Y\r\n");
+    assert_eq!(code, Some(0), "换包后安装应成功：\n{stdout}");
+    assert!(stdout.contains("TestApp-2.0"), "没有回显现场推导出的顶层文件夹名：\n{stdout}");
+    assert!(install_dir.join("Test App").join("a.exe").is_file(), "没有把新包解压成目标目录：\n{stdout}");
+    assert!(!install_dir.join("TestApp-2.0").exists(), "顶层目录没有被重命名：\n{stdout}");
     let _ = std::fs::remove_dir_all(&install_dir);
 }
 
@@ -373,9 +420,7 @@ fn launcher_survives_single_quotes_in_the_path() {
     // 从别的工作目录用 cmd 拉起启动层，模拟双击
     let answer = dir.join("answer.txt");
     std::fs::write(&answer, "y\r\n").unwrap();
-    let result = Command::new("cmd.exe")
-        .arg("/c")
-        .arg(dir.join("Setup.cmd"))
+    let result = launcher_command(&dir.join("Setup.cmd"))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
         .output()
@@ -424,9 +469,7 @@ fn generated_script_falls_back_to_registry_7z() {
     let powershell_dir = Path::new(&system_root).join(r"System32\WindowsPowerShell\v1.0");
     let answer = dir.join("answer.txt");
     std::fs::write(&answer, "y\r\n").unwrap();
-    let result = Command::new("cmd.exe")
-        .arg("/c")
-        .arg(dir.join("Setup.cmd"))
+    let result = launcher_command(&dir.join("Setup.cmd"))
         .current_dir(std::env::temp_dir())
         .env("PATH", &powershell_dir)
         .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
@@ -458,13 +501,21 @@ fn prepare_install_with_existing_dir(tag: &str) -> (TempDir, PathBuf, PathBuf) {
     (dir, install_dir, target)
 }
 
+/// 构造「双击启动层」的命令：`cmd /c call "<路径>"`，调用方再补 stdin 与环境变量。
+///
+/// `call` 不能省：路径里带空格 (如「[03] 兴趣」) 时，`cmd /c` 会先剥掉最外层引号、再按空格
+/// 切分整条命令，于是把 `.cmd` 当成一个不存在的命令直接失败 (退出码 1、stdout 为空)。
+fn launcher_command(launcher: &Path) -> Command {
+    let mut command = Command::new("cmd.exe");
+    command.arg("/c").arg("call").arg(launcher);
+    command
+}
+
 /// 以给定 stdin 拉起 Setup.cmd (模拟双击)，返回 stdout 与退出码。
 fn launch_installer(dir: &TempDir, input: &str) -> (String, Option<i32>) {
     let answer = dir.path.join("answer.txt");
     std::fs::write(&answer, input).unwrap();
-    let result = Command::new("cmd.exe")
-        .arg("/c")
-        .arg(dir.path.join("Setup.cmd"))
+    let result = launcher_command(&dir.path.join("Setup.cmd"))
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::from(std::fs::File::open(&answer).unwrap()))
         .output()
